@@ -1,0 +1,266 @@
+@font-face {
+  font-family: 'Public Sans';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('./fonts/public-sans-latin-ext-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0, U+D, U+20, U+A0, U+100-130, U+134-148, U+14A-151, U+154-17E, U+18F, U+192, U+1A0-1A1, U+1AF-1B0, U+1D4, U+1EA-1EB, U+1FA-21B, U+237, U+259, U+2BC, U+2C7, U+2DD, U+300-301, U+303-304, U+306-309, U+30B-30C, U+30F, U+311, U+31B, U+323, U+326-328, U+1E0C-1E0D, U+1E24-1E25, U+1E44-1E45, U+1E5A-1E5B, U+1E62-1E63, U+1E6C-1E6D, U+1E80-1E85, U+1E92-1E93, U+1EF2-1EF9, U+2020, U+20A1, U+20A3-20A4, U+20A6, U+20A9, U+20AB, U+20B9-20BA, U+2113;
+}
+
+@font-face {
+  font-family: 'Public Sans';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('./fonts/public-sans-vietnamese-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0, U+D, U+20, U+A0, U+102-103, U+110-111, U+128-129, U+168-169, U+1A0-1A1, U+1AF-1B0, U+300-301, U+303-304, U+306, U+308-309, U+31B, U+323, U+1EA0-1EF9, U+20AB;
+}
+
+@font-face {
+  font-family: 'Public Sans';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url('./fonts/public-sans-latin-wght-normal.woff2') format('woff2-variations');
+  unicode-range: U+0, U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+1FA-1FB, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+300-304, U+308-30A, U+323, U+1EA0-1EA1, U+1EA4-1EAD, U+1EB8-1EB9, U+1EBE-1EC7, U+1ECC-1ECD, U+1ED0-1ED9, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2212, U+2215;
+}
+
+/* Arial, stretched to the width and height of Public Sans, so nothing moves when the font lands. */
+@font-face {
+  font-family: 'Public Sans Fallback';
+  src: local('Arial'), local('Helvetica Neue'), local('Roboto');
+  size-adjust: 105%;
+  ascent-override: 90.5%;
+  descent-override: 21.4%;
+  line-gap-override: 0%;
+}
+
+/*
+  The colours follow road signs, and each one has one job.
+  Green gives information. White with a black rim is a rule. Black is what you can press.
+*/
+:root {
+  --ground: #ffffff;
+  --ink: #111614;
+  --ink-lifted: #333b37;
+  --muted: #46504b;
+  --pale: #eef2ef;
+  --pale-deep: #dbe3de;
+  --line: #7a8680;
+  --sign: #00663b;
+  --on-sign: #ffffff;
+  --on-sign-soft: #cfe5da;
+
+  --font: 'Public Sans', 'Public Sans Fallback', system-ui, sans-serif;
+  --mono: ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo, Consolas, monospace;
+
+  --t-small: 0.9375rem;
+  --t-body: 1.0625rem;
+  --t-lead: clamp(1.25rem, 1.05rem + 0.75vw, 1.75rem);
+  --t-large: clamp(1.5rem, 1.12rem + 1.55vw, 2.5rem);
+  --t-title: clamp(2.125rem, 1.4rem + 2.35vw, 3.5rem);
+  --t-display: clamp(2.5rem, 1.35rem + 4vw, 4.875rem);
+  --t-figure: clamp(4rem, 2.4rem + 5.2vw, 7.25rem);
+
+  /* Signs sit this close to the edge of the page. Text on white lines up with text on signs. */
+  --edge: max(8px, (100vw - 1760px) / 2);
+  --pad: 20px;
+  --gutter: calc(var(--edge) + var(--pad));
+  --between: clamp(88px, 5rem + 5vw, 168px);
+
+  --r: 8px;
+  --r-l: 16px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (min-width: 700px) {
+  :root {
+    --t-body: 1.125rem;
+    --edge: max(16px, (100vw - 1760px) / 2);
+    --pad: clamp(24px, 2.8vw, 44px);
+    --r-l: 20px;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+* {
+  margin: 0;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-padding-top: 24px;
+}
+
+body {
+  background: var(--ground);
+  color: var(--ink);
+  font-family: var(--font);
+  font-size: var(--t-body);
+  line-height: 1.5;
+  font-kerning: normal;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 700;
+  text-wrap: balance;
+}
+
+h2 {
+  font-size: var(--t-title);
+  line-height: 1.04;
+  letter-spacing: -0.022em;
+}
+
+p,
+li {
+  text-wrap: pretty;
+}
+
+ul,
+ol {
+  padding: 0;
+  list-style: none;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: inherit;
+  text-decoration-thickness: 0.08em;
+  text-underline-offset: 0.18em;
+}
+
+svg {
+  display: block;
+}
+
+:focus-visible {
+  outline: 3px solid var(--focus, var(--ink));
+  outline-offset: 3px;
+}
+
+::selection {
+  background: var(--ink);
+  color: var(--ground);
+}
+
+/* A guide sign: a green plate with a white rim set in from the edge. */
+.road-sign {
+  --focus: var(--on-sign);
+  --rim: 3px;
+  --rim-gap: 6px;
+  --corner: var(--r-l);
+  position: relative;
+  border-radius: var(--corner);
+  background: var(--sign);
+  color: var(--on-sign);
+}
+
+.road-sign::after {
+  content: '';
+  position: absolute;
+  inset: var(--rim-gap);
+  border: var(--rim) solid var(--on-sign);
+  border-radius: calc(var(--corner) - var(--rim-gap));
+  pointer-events: none;
+}
+
+.road-sign.small {
+  --rim: 2px;
+  --rim-gap: 3px;
+  --corner: var(--r);
+}
+
+.road-sign ::selection {
+  background: var(--on-sign);
+  color: var(--sign);
+}
+
+@media (min-width: 700px) {
+  .road-sign:not(.small) {
+    --rim-gap: 8px;
+  }
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: var(--r);
+  background: var(--ink);
+  color: var(--ground);
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  transition: background-color 180ms ease;
+}
+
+.button.quiet {
+  background: var(--pale-deep);
+  color: var(--ink);
+}
+
+@media (hover: hover) {
+  .button:hover {
+    background: var(--ink-lifted);
+  }
+
+  .button.quiet:hover {
+    background: color-mix(in srgb, var(--pale-deep), var(--ink) 12%);
+  }
+}
+
+.button:active {
+  background: var(--sign);
+  color: var(--on-sign);
+  transition-duration: 0ms;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.noscript {
+  max-width: 34em;
+  padding: 48px var(--gutter);
+  font-size: var(--t-lead);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

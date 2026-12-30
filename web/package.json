@@ -1,0 +1,26 @@
+{
+  "name": "for-public-ai-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "dev": "vite --port 4950 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview --port 4951 --strictPort",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && tsc --runExternalCode -p tsconfig.node.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@sveltejs/ts-content-mapper": "^0.2.2",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
+    "@types/node": "^22.19.0",
+    "svelte": "^5.64.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}
