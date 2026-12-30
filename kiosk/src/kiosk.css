@@ -1,0 +1,108 @@
+.kiosk {
+  display: grid;
+  gap: 16px;
+  width: 100%;
+  max-width: 640px;
+  color: var(--ink, #111614);
+}
+
+.kiosk p {
+  margin: 0;
+  max-width: none;
+  font-size: inherit;
+  line-height: 1.5;
+}
+
+.kiosk [hidden] {
+  display: none;
+}
+
+.kiosk-face {
+  position: relative;
+  aspect-ratio: 4 / 5;
+  overflow: hidden;
+  border-radius: var(--r-l, 16px);
+  background: var(--pale-deep, #dbe3de);
+  animation: kiosk-open 300ms ease-out;
+}
+
+@keyframes kiosk-open {
+  from {
+    opacity: 0;
+  }
+}
+
+.kiosk-place {
+  position: absolute;
+  /* The last pixels hold the player's own loading line. The page already shows one. */
+  inset: 0 0 -4px;
+  opacity: 0;
+  transition: opacity 400ms var(--ease-out, ease-out);
+}
+
+.kiosk-place.seen {
+  opacity: 1;
+}
+
+.kiosk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+
+.kiosk .kiosk-status,
+.kiosk .kiosk-note {
+  color: var(--muted, #46504b);
+  font-size: var(--t-small, 0.9375rem);
+}
+
+.kiosk-status {
+  flex: 1 1 14em;
+}
+
+.kiosk progress {
+  flex: 1 0 100%;
+  height: 6px;
+  accent-color: var(--sign, #00663b);
+}
+
+.kiosk-text {
+  display: grid;
+  gap: 0.6em;
+  /* Room for the outline of the sentence being read. */
+  margin: -4px;
+  padding: 4px;
+  max-height: 15em;
+  overflow-y: auto;
+  font-size: var(--t-body, 1.0625rem);
+}
+
+.kiosk-text .now {
+  border-radius: 3px;
+  background: var(--pale-deep, #dbe3de);
+  box-shadow: 0 0 0 3px var(--pale-deep, #dbe3de);
+}
+
+.kiosk-note a {
+  color: inherit;
+}
+
+:where(.kiosk .button) {
+  min-width: 9em;
+  min-height: 48px;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: 8px;
+  background: #111614;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (min-width: 700px) {
+  .kiosk-face {
+    aspect-ratio: 4 / 3;
+  }
+}
