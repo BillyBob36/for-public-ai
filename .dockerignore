@@ -1,0 +1,4 @@
+**/__pycache__
+web/node_modules
+kiosk/node_modules
+.git

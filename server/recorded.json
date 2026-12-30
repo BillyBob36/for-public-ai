@@ -1,0 +1,94 @@
+[
+ {
+  "model": "swiss-ai/apertus-v1.5-70b",
+  "lang": "de",
+  "question": "Was ist an der Schweizer Demokratie besonders? Zwei Sätze.",
+  "answer": "Die Schweizer Demokratie zeichnet sich durch ihre konsensorientierte Kultur und das Prinzip der direkten Demokratie aus, bei der das Volk an wichtigen […]",
+  "cut": true,
+  "label": {
+   "model": "Apertus 1.5 70B",
+   "provider": "Phoeniqs",
+   "country": "CH",
+   "countryName": "Switzerland"
+  },
+  "firstToken": 1.76,
+  "seconds": 2.85,
+  "date": "2026-12-30"
+ },
+ {
+  "model": "aisingapore/Qwen-SEA-LION-v5-27B",
+  "lang": "id",
+  "question": "Apa itu kopitiam? Dua kalimat.",
+  "answer": "Kopitiam adalah kedai kopi tradisional yang umum di Malaysia dan Singapura, biasanya menyajikan kopi, teh, roti, dan makanan ringan. […]",
+  "cut": true,
+  "label": {
+   "model": "SEA-LION v5 27B",
+   "provider": "AI Singapore",
+   "country": "",
+   "countryName": "location unknown"
+  },
+  "firstToken": 3.41,
+  "seconds": 4.97,
+  "date": "2026-12-30"
+ },
+ {
+  "model": "speakleash/Bielik-11B-v3.2-Instruct",
+  "lang": "pl",
+  "question": "Czym jest bar mleczny? Dwa zdania.",
+  "answer": "Bar mleczny to lokal gastronomiczny oferujący tanie, proste posiłki, głównie z mleka i jego przetworów, ale także ziemniaków, makaronów czy dań jarskich. […]",
+  "cut": true,
+  "label": {
+   "model": "Bielik 11B",
+   "provider": "PLGrid",
+   "country": "PL",
+   "countryName": "Poland"
+  },
+  "firstToken": 1.3,
+  "seconds": 3.22,
+  "date": "2026-12-30"
+ },
+ {
+  "model": "BSC-LT/ALIA-40b-instruct",
+  "lang": "es",
+  "question": "¿Qué se celebra el 23 de abril en Cataluña? Dos frases.",
+  "answer": "El 23 de abril se celebra Sant Jordi, el patrón de Cataluña. Es tradición regalar rosas y libros.",
+  "cut": false,
+  "label": {
+   "model": "ALIA 40B",
+   "provider": "Nextbit 256",
+   "country": "",
+   "countryName": "location unknown"
+  },
+  "firstToken": 0.95,
+  "seconds": 1.99,
+  "date": "2026-12-30",
+  "before": {
+   "opening": "1.  **Analyze the Request:**\n    *   **Question:** What is celebrated on April 23rd in Catalonia?\n    *   **Constraint:** Exactly two sentences.\n    *   **Language:** Spanish (implied by \"Cataluña\", b […]",
+   "firstUsefulWord": 12.6,
+   "seconds": 13.75,
+   "tokens": 352
+  }
+ },
+ {
+  "model": "BSC-LT/ALIA-40b-instruct",
+  "lang": "es",
+  "question": "Traduce al catalán: «Mañana iremos a la playa con los niños».",
+  "answer": "«Demà anirem a la platja amb els nens».",
+  "cut": false,
+  "label": {
+   "model": "ALIA 40B",
+   "provider": "Nextbit 256",
+   "country": "",
+   "countryName": "location unknown"
+  },
+  "firstToken": 0.98,
+  "seconds": 1.57,
+  "date": "2026-12-30",
+  "before": {
+   "opening": "1.  **Analyze the source sentence:**\n    *   Source: \"Mañana iremos a la playa con los niños\"\n    *   Language: Spanish\n    *   Meaning: \"Tomorrow we will go to the beach with the children\"\n\n2.  **Bre […]",
+   "firstUsefulWord": 16.15,
+   "seconds": 16.7,
+   "tokens": 450
+  }
+ }
+]
