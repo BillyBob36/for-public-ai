@@ -1,0 +1,597 @@
+From efbfa9cf039bad30de8e3dd393031365fc498d56 Mon Sep 17 00:00:00 2001
+From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 02:30:51 +0800
+Subject: [PATCH] fix(litellm): turn Apertus tool-call text into tool_calls
+
+Apertus writes a tool call as text: <|tools_prefix|>[{"name": {...}}].
+Some providers send that text to the client instead of parsing it. With
+swiss-ai/apertus-70b-instruct, Infomaniak did so for 20 of 20 streamed
+requests on 2026-12-30, and for none of the 20 non-streaming ones. Clients
+that stream, like Zed, show the text and never call the tool
+(forpublicai/movement-mcp#47).
+
+Add a post-call callback that converts this text, streamed or not, for
+Apertus requests that send tools. Everything else is returned as received,
+and token usage is not modified. Set litellm.apertusToolCalls.enabled to
+false to turn it off.
+---
+ .../litellm/custom_apertus_tool_calls.py      | 164 +++++++++
+ .../charts/litellm/templates/configmap.yaml   |   3 +
+ .../custom-apertus-tool-calls-configmap.yaml  |   8 +
+ .../charts/litellm/templates/deployment.yaml  |   8 +
+ .../tests/test_custom_apertus_tool_calls.py   | 317 ++++++++++++++++++
+ charts/platform/charts/litellm/values.yaml    |   3 +
+ 6 files changed, 503 insertions(+)
+ create mode 100644 charts/platform/charts/litellm/custom_apertus_tool_calls.py
+ create mode 100644 charts/platform/charts/litellm/templates/custom-apertus-tool-calls-configmap.yaml
+ create mode 100644 charts/platform/charts/litellm/tests/test_custom_apertus_tool_calls.py
+
+diff --git a/charts/platform/charts/litellm/custom_apertus_tool_calls.py b/charts/platform/charts/litellm/custom_apertus_tool_calls.py
+new file mode 100644
+index 0000000..ceaadc1
+--- /dev/null
++++ b/charts/platform/charts/litellm/custom_apertus_tool_calls.py
+@@ -0,0 +1,164 @@
++"""
++Custom LiteLLM post-call callback that turns Apertus tool-call text into OpenAI
++`tool_calls`, whichever provider answered.
++
++Apertus writes a tool call as text: <|tools_prefix|>[{"get_weather": {"city": "Bern"}}]
++The inference server has to parse it (for vLLM: --tool-call-parser apertus). When it
++does not, or only does so for non-streaming requests, clients receive that text as the
++answer and the tool is never called (forpublicai/movement-mcp#47).
++
++Only requests to an Apertus model that send `tools` are looked at. Responses that
++already carry `tool_calls`, text without the tag and blocks that do not parse are
++returned unchanged. Token usage is never modified, so billing stays the same.
++
++Two choices follow vLLM's own Apertus parser, so that every provider behaves alike:
++the closing tag is optional (it is a stop token, servers usually drop it), and a tool
++name that is not in the request is passed on, so the client can tell the model.
++"""
++
++import copy
++import json
++import uuid
++from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
++
++from litellm._logging import verbose_logger
++from litellm.integrations.custom_logger import CustomLogger
++from litellm.proxy._types import UserAPIKeyAuth
++from litellm.types.utils import (
++    ChatCompletionDeltaToolCall,
++    ChatCompletionMessageToolCall,
++    ModelResponse,
++    ModelResponseStream,
++)
++
++TOOLS_PREFIX = "<|tools_prefix|>"
++TOOLS_SUFFIX = "<|tools_suffix|>"
++
++
++def _is_apertus_tool_request(request: Any) -> bool:
++    return (
++        isinstance(request, dict)
++        and "apertus" in str(request.get("model")).lower()
++        and bool(request.get("tools"))
++        and request.get("tool_choice") != "none"
++    )
++
++
++def _extract_tool_calls(text: str) -> Tuple[str, List[Dict[str, Any]]]:
++    """Return the text around the tool-call block and its calls, or (text, [])."""
++    before, tag, block = text.partition(TOOLS_PREFIX)
++    if not tag:
++        return text, []
++    block = block.lstrip()
++    calls = []
++    try:
++        items, end = json.JSONDecoder().raw_decode(block)
++        for item in items:
++            for name, arguments in item.items():
++                if not isinstance(arguments, dict):
++                    raise ValueError(f"arguments of {name} are not an object")
++                encoded = json.dumps(arguments, ensure_ascii=False, allow_nan=False)
++                encoded.encode()  # a lone surrogate could not be sent to the client
++                calls.append(
++                    {
++                        "id": f"call_{uuid.uuid4().hex}",
++                        "type": "function",
++                        "function": {"name": name, "arguments": encoded},
++                    }
++                )
++    except (AttributeError, RecursionError, TypeError, ValueError):
++        return text, []
++    if not calls:
++        return text, []
++    return before + block[end:].lstrip().removeprefix(TOOLS_SUFFIX), calls
++
++
++def _tag_start(text: str) -> int:
++    """Index of TOOLS_PREFIX in text, or of a tail that may still become it."""
++    start = text.find(TOOLS_PREFIX)
++    if start < 0:
++        start = text.rfind("<")
++        if start < 0 or not TOOLS_PREFIX.startswith(text[start:]):
++            start = len(text)
++    return start
++
++
++def _convert_chunk(
++    chunk: ModelResponseStream, held: Dict[int, Optional[str]]
++) -> ModelResponseStream:
++    """Return the chunk to send: `chunk` itself, or a changed copy of it.
++
++    `chunk` is never edited, LiteLLM keeps it to build the response it logs and bills.
++    `held` stores, per choice, the text not sent yet, or None once the provider has sent
++    a real tool call: from there on nothing is converted.
++    """
++    choices, changed = [], False
++    for choice in chunk.choices:
++        received = choice.delta.content or ""
++        pending = held.get(choice.index, "")
++        text, keep, calls = (pending or "") + received, "", []
++        if choice.delta.tool_calls or pending is None:
++            keep = None
++        elif choice.finish_reason:
++            text, calls = _extract_tool_calls(text)
++        else:
++            start = _tag_start(text)
++            text, keep = text[:start], text[start:]
++        held[choice.index] = keep
++        if text != received or calls:
++            changed = True
++            choice = copy.deepcopy(choice)
++            choice.delta.content = text
++        if calls:
++            choice.delta.tool_calls = [
++                ChatCompletionDeltaToolCall(index=index, **call)
++                for index, call in enumerate(calls)
++            ]
++            choice.finish_reason = "tool_calls"
++        choices.append(choice)
++    if not changed:
++        return chunk
++    converted = chunk.model_copy()
++    converted.choices = choices
++    return converted
++
++
++class ApertusToolCallsCallback(CustomLogger):
++    async def async_post_call_success_hook(
++        self, data: dict, user_api_key_dict: UserAPIKeyAuth, response: Any
++    ) -> Any:
++        if not isinstance(response, ModelResponse) or not _is_apertus_tool_request(data):
++            return response
++        try:
++            for choice in response.choices:
++                message = choice.message
++                if message.tool_calls or not message.content:
++                    continue
++                text, calls = _extract_tool_calls(message.content)
++                if calls:
++                    message.content = text.strip() or None
++                    message.tool_calls = [
++                        ChatCompletionMessageToolCall(**call) for call in calls
++                    ]
++                    choice.finish_reason = "tool_calls"
++        except Exception as e:
++            verbose_logger.error(f"Error in ApertusToolCallsCallback success hook: {e}")
++        return response
++
++    async def async_post_call_streaming_iterator_hook(
++        self, user_api_key_dict: UserAPIKeyAuth, response: Any, request_data: dict
++    ) -> AsyncGenerator[Any, None]:
++        convert = _is_apertus_tool_request(request_data)
++        held: Dict[int, Optional[str]] = {}
++        async for chunk in response:
++            if convert and isinstance(chunk, ModelResponseStream):
++                try:
++                    chunk = _convert_chunk(chunk, held)
++                except Exception as e:
++                    verbose_logger.error(
++                        f"Error in ApertusToolCallsCallback streaming hook: {e}"
++                    )
++            yield chunk
++
++
++apertus_tool_calls_callback = ApertusToolCallsCallback()
+diff --git a/charts/platform/charts/litellm/templates/configmap.yaml b/charts/platform/charts/litellm/templates/configmap.yaml
+index 7e93b57..4462699 100644
+--- a/charts/platform/charts/litellm/templates/configmap.yaml
++++ b/charts/platform/charts/litellm/templates/configmap.yaml
+@@ -199,6 +199,9 @@ data:
+       callbacks:
+         - "custom_model_mode_guard.model_mode_guard_callback"
+         - "custom_error_messages.error_message_callback"
++        {{- if .Values.apertusToolCalls.enabled }}
++        - "custom_apertus_tool_calls.apertus_tool_calls_callback"
++        {{- end }}
+         {{- if .Values.lago.enabled }}
+         - "custom_lago_callback.lago_callback"
+         {{- end }}
+diff --git a/charts/platform/charts/litellm/templates/custom-apertus-tool-calls-configmap.yaml b/charts/platform/charts/litellm/templates/custom-apertus-tool-calls-configmap.yaml
+new file mode 100644
+index 0000000..2141186
+--- /dev/null
++++ b/charts/platform/charts/litellm/templates/custom-apertus-tool-calls-configmap.yaml
+@@ -0,0 +1,8 @@
++apiVersion: v1
++kind: ConfigMap
++metadata:
++  name: {{ .Values.app.name }}-custom-apertus-tool-calls
++  namespace: {{ .Values.global.namespace | default "web-services" }}
++data:
++  custom_apertus_tool_calls.py: |
++{{ .Files.Get "custom_apertus_tool_calls.py" | indent 4 }}
+diff --git a/charts/platform/charts/litellm/templates/deployment.yaml b/charts/platform/charts/litellm/templates/deployment.yaml
+index 9194dca..05d310a 100644
+--- a/charts/platform/charts/litellm/templates/deployment.yaml
++++ b/charts/platform/charts/litellm/templates/deployment.yaml
+@@ -27,6 +27,7 @@ spec:
+         checksum/custom-lago-callback: {{ include (print $.Template.BasePath "/custom-lago-callback-configmap.yaml") . | sha256sum }}
+         checksum/custom-error-messages: {{ include (print $.Template.BasePath "/custom-error-messages-configmap.yaml") . | sha256sum }}
+         checksum/custom-model-mode-guard: {{ include (print $.Template.BasePath "/custom-model-mode-guard-configmap.yaml") . | sha256sum }}
++        checksum/custom-apertus-tool-calls: {{ include (print $.Template.BasePath "/custom-apertus-tool-calls-configmap.yaml") . | sha256sum }}
+         {{- /* Only advertise unauthenticated pod-discovery annotations when /metrics does not require auth;
+                authenticated scraping is handled by dedicated Prometheus and ClickStack scrape jobs. */}}
+         {{- $requireMetricsAuth := true }}
+@@ -273,6 +274,10 @@ spec:
+               mountPath: /app/custom_model_mode_guard.py
+               subPath: custom_model_mode_guard.py
+               readOnly: true
++            - name: custom-apertus-tool-calls-volume
++              mountPath: /app/custom_apertus_tool_calls.py
++              subPath: custom_apertus_tool_calls.py
++              readOnly: true
+           ports:
+             - containerPort: {{ .Values.app.port }}
+           {{- if and .Values.app.preStop .Values.app.preStop.enabled }}
+@@ -326,6 +331,9 @@ spec:
+         - name: custom-error-messages-volume
+           configMap:
+             name: {{ .Values.app.name }}-custom-error-messages
++        - name: custom-apertus-tool-calls-volume
++          configMap:
++            name: {{ .Values.app.name }}-custom-apertus-tool-calls
+         - name: custom-model-mode-guard-volume
+           configMap:
+             name: {{ .Values.app.name }}-custom-model-mode-guard
+\ No newline at end of file
+diff --git a/charts/platform/charts/litellm/tests/test_custom_apertus_tool_calls.py b/charts/platform/charts/litellm/tests/test_custom_apertus_tool_calls.py
+new file mode 100644
+index 0000000..294485a
+--- /dev/null
++++ b/charts/platform/charts/litellm/tests/test_custom_apertus_tool_calls.py
+@@ -0,0 +1,317 @@
++#!/usr/bin/env python3
++"""Unit and Helm rendering tests for custom_apertus_tool_calls.py."""
++
++from __future__ import annotations
++
++import copy
++import importlib.util
++import json
++import shutil
++import subprocess
++import sys
++import types
++import unittest
++from pathlib import Path
++from typing import Any, Dict, List, Optional
++from unittest import mock
++
++import yaml
++
++LITELLM_CHART_DIR = Path(__file__).resolve().parents[1]
++PLATFORM_CHART_DIR = LITELLM_CHART_DIR.parents[1]
++REPO_ROOT = PLATFORM_CHART_DIR.parents[1]
++CALLBACK_PATH = LITELLM_CHART_DIR / "custom_apertus_tool_calls.py"
++
++REQUEST = {
++    "model": "swiss-ai/apertus-v1.5-70b",
++    "tools": [{"type": "function", "function": {"name": "get_weather"}}],
++}
++USAGE = {"prompt_tokens": 90, "completion_tokens": 15, "total_tokens": 105}
++
++# text written by the model -> text and calls the client must get
++CONVERTED = {
++    '<|tools_prefix|>[{"get_weather": {"city": "Bern"}}]': (
++        "",
++        [("get_weather", {"city": "Bern"})],
++    ),
++    'Let me check.\n<|tools_prefix|>[{"get_weather": {"city": "Zürich"}}, '
++    '{"get_time": {"zones": ["a<b", {"n": 1}]}}]<|tools_suffix|>': (
++        "Let me check.\n",
++        [("get_weather", {"city": "Zürich"}), ("get_time", {"zones": ["a<b", {"n": 1}]})],
++    ),
++    '<|tools_prefix|> [{"not_in_the_request": {}}]\n': ("", [("not_in_the_request", {})]),
++}
++UNCHANGED = [
++    "It is sunny in Bern.",
++    "a < b, <b>bold</b>, <|other|> and <|tools",
++    '<|tools_prefix|>[{"get_weather": {"city": "Be',
++    '<|tools_prefix|>[{"get_weather": "Bern"}]',
++    '<|tools_prefix|>[{"get_weather": {"city": NaN}}]',
++    '<|tools_prefix|>[{"get_weather": {"city": "\\ud800"}}]',
++    '<|tools_prefix|>["get_weather"]',
++    "<|tools_prefix|>[]",
++    "<|tools_prefix|>",
++]
++
++
++class FakeCustomLogger:
++    pass
++
++
++class FakeObject(types.SimpleNamespace):
++    """Stand-in for LiteLLM's pydantic response objects."""
++
++    def model_copy(self) -> "FakeObject":
++        return copy.copy(self)
++
++
++class FakeModelResponse(FakeObject):
++    pass
++
++
++class FakeModelResponseStream(FakeObject):
++    pass
++
++
++def _load_module() -> types.ModuleType:
++    """Load custom_apertus_tool_calls.py with scoped stubs for litellm."""
++    stubs = {
++        name: types.ModuleType(name)
++        for name in (
++            "litellm",
++            "litellm._logging",
++            "litellm.integrations",
++            "litellm.integrations.custom_logger",
++            "litellm.proxy",
++            "litellm.proxy._types",
++            "litellm.types",
++            "litellm.types.utils",
++        )
++    }
++    stubs["litellm._logging"].verbose_logger = mock.MagicMock()
++    stubs["litellm.integrations.custom_logger"].CustomLogger = FakeCustomLogger
++    stubs["litellm.proxy._types"].UserAPIKeyAuth = FakeObject
++    stubs["litellm.types.utils"].ChatCompletionDeltaToolCall = FakeObject
++    stubs["litellm.types.utils"].ChatCompletionMessageToolCall = FakeObject
++    stubs["litellm.types.utils"].ModelResponse = FakeModelResponse
++    stubs["litellm.types.utils"].ModelResponseStream = FakeModelResponseStream
++    with mock.patch.dict(sys.modules, stubs):
++        spec = importlib.util.spec_from_file_location(
++            "litellm_custom_apertus_tool_calls_under_test", CALLBACK_PATH
++        )
++        assert spec is not None and spec.loader is not None
++        module = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(module)
++    return module
++
++
++def _response(content: Optional[str], **message: Any) -> FakeModelResponse:
++    message = FakeObject(**{"content": content, "tool_calls": None, **message})
++    choice = FakeObject(index=0, message=message, finish_reason="stop")
++    return FakeModelResponse(choices=[choice], usage=dict(USAGE))
++
++
++def _chunk(
++    content: Optional[str] = None,
++    finish_reason: Optional[str] = None,
++    tool_calls: Optional[list] = None,
++    index: int = 0,
++) -> FakeModelResponseStream:
++    delta = FakeObject(content=content, tool_calls=tool_calls)
++    choice = FakeObject(index=index, delta=delta, finish_reason=finish_reason)
++    return FakeModelResponseStream(choices=[choice])
++
++
++def _calls(tool_calls: Optional[list]) -> List[tuple]:
++    return [
++        (call.function["name"], json.loads(call.function["arguments"]))
++        for call in tool_calls or []
++    ]
++
++
++class TestApertusToolCallsCallback(unittest.IsolatedAsyncioTestCase):
++    def setUp(self) -> None:
++        self.callback = _load_module().apertus_tool_calls_callback
++
++    async def _complete(self, response: Any, request: Any = REQUEST) -> Any:
++        return await self.callback.async_post_call_success_hook(
++            request, FakeObject(), response
++        )
++
++    async def _stream(self, chunks: List[Any], request: Any = REQUEST) -> List[Any]:
++        async def provider() -> Any:
++            for chunk in chunks:
++                yield chunk
++
++        hook = self.callback.async_post_call_streaming_iterator_hook
++        return [chunk async for chunk in hook(FakeObject(), provider(), request)]
++
++    async def _stream_text(self, pieces: List[str]) -> tuple:
++        """Stream pieces; return the text, calls and finish reason a client rebuilds."""
++        sent = await self._stream([_chunk(p) for p in pieces] + [_chunk("", "stop")])
++        self.assertEqual(len(sent), len(pieces) + 1)
++        choices = [chunk.choices[0] for chunk in sent]
++        text = "".join(choice.delta.content for choice in choices)
++        calls = [call for choice in choices for call in choice.delta.tool_calls or []]
++        self.assertEqual([call.index for call in calls], list(range(len(calls))))
++        self.assertEqual(len({call.id for call in calls}), len(calls))
++        return text, _calls(calls), choices[-1].finish_reason
++
++    def assert_same_objects(self, sent: List[Any], received: List[Any]) -> None:
++        self.assertEqual([id(chunk) for chunk in sent], [id(chunk) for chunk in received])
++
++    def test_callback_hooks_discovered_by_litellm_capabilities(self) -> None:
++        """LiteLLM inspects cls.__dict__ directly for post-call hooks."""
++        self.assertIsInstance(self.callback, FakeCustomLogger)
++        for hook in (
++            "async_post_call_success_hook",
++            "async_post_call_streaming_iterator_hook",
++        ):
++            self.assertIn(hook, type(self.callback).__dict__)
++
++    async def test_text_becomes_tool_calls(self) -> None:
++        for content, (text, calls) in CONVERTED.items():
++            with self.subTest(content=content):
++                response = await self._complete(_response(content))
++                choice = response.choices[0]
++                self.assertEqual(choice.message.content, text.strip() or None)
++                self.assertEqual(_calls(choice.message.tool_calls), calls)
++                ids = {call.id for call in choice.message.tool_calls}
++                self.assertEqual(len(ids), len(calls))
++                self.assertEqual(choice.finish_reason, "tool_calls")
++                self.assertEqual(response.usage, USAGE)
++
++    async def test_streamed_text_becomes_tool_calls_wherever_it_is_cut(self) -> None:
++        for content, (text, calls) in CONVERTED.items():
++            splits = [[content[:cut], content[cut:]] for cut in range(len(content) + 1)]
++            for pieces in [*splits, list(content)]:
++                with self.subTest(pieces=pieces):
++                    result = await self._stream_text(pieces)
++                    self.assertEqual(result, (text, calls, "tool_calls"))
++
++    async def test_text_that_is_not_a_tool_call_is_unchanged(self) -> None:
++        for content in UNCHANGED:
++            with self.subTest(content=content):
++                response = await self._complete(_response(content))
++                self.assertEqual(response, _response(content))
++                for pieces in ([content], list(content)):
++                    result = await self._stream_text(pieces)
++                    self.assertEqual(result, (content, [], "stop"))
++
++    async def test_endless_nesting_is_unchanged(self) -> None:
++        content = "<|tools_prefix|>" + "[" * 100_000
++        result = await self._stream_text([content])
++        self.assertEqual(result, (content, [], "stop"))
++
++    async def test_normal_text_is_streamed_without_delay(self) -> None:
++        chunks = [_chunk(piece) for piece in ("It ", "is", " <b>", "sunny", ".")]
++        self.assert_same_objects(await self._stream(chunks), chunks)
++
++    async def test_last_text_and_finish_reason_in_the_same_chunk(self) -> None:
++        """LiteLLM replays a cached response as one chunk."""
++        (content, (_, calls)), *_ = CONVERTED.items()
++        (sent,) = await self._stream([_chunk(content, "stop")])
++        self.assertEqual(_calls(sent.choices[0].delta.tool_calls), calls)
++        self.assertEqual(sent.choices[0].finish_reason, "tool_calls")
++
++    async def test_native_tool_calls_are_untouched(self) -> None:
++        native = [FakeObject(index=0, id="1", function={"name": "f", "arguments": "{}"})]
++        content = next(iter(CONVERTED))
++        response = await self._complete(_response(content, tool_calls=native))
++        self.assertEqual(response, _response(content, tool_calls=native))
++
++        chunks = [_chunk(""), _chunk(tool_calls=native), _chunk(content, "tool_calls")]
++        self.assert_same_objects(await self._stream(chunks), chunks)
++
++    async def test_other_requests_are_untouched(self) -> None:
++        content = next(iter(CONVERTED))
++        for request in (
++            {**REQUEST, "model": "mistralai/mistral-large-2610"},
++            {**REQUEST, "tools": []},
++            {**REQUEST, "tool_choice": "none"},
++            {"model": REQUEST["model"]},
++        ):
++            with self.subTest(request=request):
++                response = await self._complete(_response(content), request)
++                self.assertEqual(response, _response(content))
++                chunks = [_chunk(content), _chunk("", "stop")]
++                self.assert_same_objects(await self._stream(chunks, request), chunks)
++
++    async def test_received_chunks_are_never_edited(self) -> None:
++        """LiteLLM rebuilds the logged and billed response from these objects."""
++        content = next(iter(CONVERTED))
++        usage = FakeModelResponseStream(choices=[], usage=dict(USAGE))
++        chunks = [_chunk(piece) for piece in content] + [_chunk("", "stop"), usage]
++        before = copy.deepcopy(chunks)
++        sent = await self._stream(chunks)
++        self.assertEqual(chunks, before)
++        self.assertIs(sent[-1], usage)
++
++    async def test_choices_are_converted_independently(self) -> None:
++        content, (_, calls) = next(iter(CONVERTED.items()))
++        chunks = []
++        for piece in content:
++            chunks += [_chunk(piece), _chunk(piece.upper(), index=1)]
++        chunks += [_chunk("", "stop"), _chunk("", "stop", index=1)]
++        sent = [chunk.choices[0] for chunk in await self._stream(chunks)]
++        self.assertEqual(_calls(sent[-2].delta.tool_calls), calls)
++        self.assertEqual(
++            "".join(choice.delta.content for choice in sent if choice.index == 1),
++            content.upper(),
++        )
++
++    async def test_unexpected_response_is_returned_as_is(self) -> None:
++        broken = FakeModelResponse(choices=[FakeObject(index=0)])
++        self.assertIs(await self._complete(broken), broken)
++        chunks = [FakeModelResponseStream(choices=[FakeObject(index=0)]), b"data: x"]
++        self.assertEqual(await self._stream(chunks), chunks)
++
++
++class TestHelmRenderedApertusToolCalls(unittest.TestCase):
++    def _render(self, env: str, *args: str) -> Dict[tuple, dict]:
++        values_file = REPO_ROOT / f"argo/environments/{env}/platform-values.yaml"
++        command = ["helm", "template", "platform", str(PLATFORM_CHART_DIR)]
++        proc = subprocess.run(
++            [*command, "-f", str(values_file), *args],
++            check=True,
++            capture_output=True,
++            text=True,
++        )
++        docs = [d for d in yaml.safe_load_all(proc.stdout) if isinstance(d, dict)]
++        return {(d["kind"], d["metadata"]["name"]): d for d in docs}
++
++    @unittest.skipUnless(shutil.which("helm"), "helm binary is required")
++    def test_rendered_manifests_mount_and_declare_the_callback(self) -> None:
++        name = "custom-apertus-tool-calls"
++        for env in ("prod", "staging"):
++            for enabled in (True, False):
++                with self.subTest(env=env, enabled=enabled):
++                    switch = f"litellm.apertusToolCalls.enabled={str(enabled).lower()}"
++                    docs = self._render(env, *([] if enabled else ["--set", switch]))
++
++                    module = docs["ConfigMap", f"litellm-{name}"]["data"]
++                    self.assertEqual(
++                        module["custom_apertus_tool_calls.py"].strip(),
++                        CALLBACK_PATH.read_text(encoding="utf-8").strip(),
++                    )
++                    pod = docs["Deployment", "litellm"]["spec"]["template"]
++                    self.assertIn(f"checksum/{name}", pod["metadata"]["annotations"])
++                    mounts = [
++                        mount["mountPath"]
++                        for container in pod["spec"]["containers"]
++                        for mount in container.get("volumeMounts", [])
++                        if mount["name"] == f"{name}-volume"
++                    ]
++                    self.assertEqual(mounts, ["/app/custom_apertus_tool_calls.py"])
++
++                    config = docs["ConfigMap", "litellm-config"]["data"]["config.yaml"]
++                    callbacks = yaml.safe_load(config)["litellm_settings"]["callbacks"]
++                    self.assertEqual(
++                        "custom_apertus_tool_calls.apertus_tool_calls_callback"
++                        in callbacks,
++                        enabled,
++                    )
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/charts/platform/charts/litellm/values.yaml b/charts/platform/charts/litellm/values.yaml
+index 99afea0..b527b17 100644
+--- a/charts/platform/charts/litellm/values.yaml
++++ b/charts/platform/charts/litellm/values.yaml
+@@ -179,6 +179,9 @@ lago:
+   apiBase: https://lago-api.publicai.co
+ prometheus:
+   enabled: false
++# Turn Apertus tool-call text into `tool_calls` when a provider returns it unparsed.
++apertusToolCalls:
++  enabled: true
+ otel:
+   enabled: false
+   endpoint: "http://clickstack-otel-collector.clickstack.svc.cluster.local:4317"

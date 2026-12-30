@@ -1,0 +1,33 @@
+From b1d54d66aec3efb11a65c8fc066c82bd68ae610a Mon Sep 17 00:00:00 2001
+From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 01:58:15 +0800
+Subject: [PATCH] fix(litellm): stop ALIA's reasoning from showing up in
+ answers
+
+Nextbit streams ALIA's reasoning as ordinary text and only sends the closing
+</think> tag, so neither LiteLLM nor OpenWebUI can fold it. Every answer starts
+with a visible chain of thought, often in English.
+
+Send enable_thinking: false by default. A caller that passes its own
+chat_template_kwargs still gets the reasoning.
+
+Refs #67
+---
+ .../charts/litellm/models/BSC-LT/ALIA-40b-instruct.yaml       | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/charts/platform/charts/litellm/models/BSC-LT/ALIA-40b-instruct.yaml b/charts/platform/charts/litellm/models/BSC-LT/ALIA-40b-instruct.yaml
+index 5bb80db..475f443 100644
+--- a/charts/platform/charts/litellm/models/BSC-LT/ALIA-40b-instruct.yaml
++++ b/charts/platform/charts/litellm/models/BSC-LT/ALIA-40b-instruct.yaml
+@@ -8,6 +8,10 @@ models:
+     api_base: https://api.nextbit256.com/v1
+     api_key: os.environ/NEXBIT_API_KEY
+     supports_vision: false
++    # Nextbit streams the reasoning as plain text, with only a closing </think> tag (#67)
++    extra_body:
++      chat_template_kwargs:
++        enable_thinking: false
+   model_info:
+     input_cost_per_token: 0.00000030
+     output_cost_per_token: 0.00000060

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>fix(litellm): stop ALIA&#x27;s reasoning from showing up in answers</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/patches/style.css">
+</head>
+<body>
+<header><a href="/">Back to the page</a><a href="/patches/">All patches</a></header><main><h1>fix(litellm): stop ALIA&#x27;s reasoning from showing up in answers</h1><p class="state">For <a href="https://github.com/forpublicai/chat.publicai.co">chat.publicai.co</a>. Not on your GitHub yet: I'd rather ask first.</p><article><p>Fixes <a href="https://github.com/forpublicai/chat.publicai.co/issues/67">#67</a>.</p>
+<p><strong>What users see.</strong> Every ALIA answer starts with its chain of thought, often in English, then a bare <code>&lt;/think&gt;</code>, then the real answer.</p>
+<p><strong>Why.</strong> Nextbit sends the reasoning inside <code>content</code> and only ever sends the closing tag. I got 12 out of 12 on the public API. With no opening tag, neither LiteLLM nor OpenWebUI knows there is something to fold.</p>
+<p><strong>The change.</strong> Four lines in <code>ALIA-40b-instruct.yaml</code>: send <code>enable_thinking: false</code> by default. If a caller sets its own <code>chat_template_kwargs</code>, that still wins, so reasoning stays available on request.</p>
+<p>Same 12 questions, temperature 0, <code>api.publicai.co</code>, 30 December:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>today</th>
+<th>with <code>enable_thinking: false</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>answers with visible reasoning</td>
+<td>12 / 12</td>
+<td>0 / 12</td>
+</tr>
+<tr>
+<td>median wait for the first useful word</td>
+<td>10.2 s</td>
+<td>1.0 s</td>
+</tr>
+<tr>
+<td>median tokens per answer</td>
+<td>255</td>
+<td>4.5</td>
+</tr>
+<tr>
+<td>right answers (11 can be checked)</td>
+<td>11</td>
+<td>9</td>
+</tr>
+</tbody>
+</table>
+<p><strong>The catch.</strong> ALIA gets worse at arithmetic without reasoning: it missed two of my five sums. I think a clean, fast answer is the better default for a chat. If you would rather keep the reasoning, the other fix is to ask Nextbit to turn on vLLM's <code>--reasoning-parser</code>, so it arrives in its own field and OpenWebUI folds it.</p>
+<p><strong>Checked</strong></p>
+<ul>
+<li><code>helm template</code> for staging and prod: the field is in the rendered config.</li>
+<li>LiteLLM 1.108.35 in front of a stub that echoes the request: <code>false</code> by default, <code>true</code> when the caller asks for it.</li>
+<li>LiteLLM chart tests pass. <code>model-code-check.py</code> reports the same 3 errors with and without this change.</li>
+</ul>
+<p>After merging, LiteLLM needs its usual restart.</p>
+</article><h2>The patch</h2><p>It applies to <code>main</code> at <code>7d58067</code>.</p><pre class="command">curl -s https://for-public-ai.lamidetlm.com/patches/alia-reasoning-leak.patch | git am</pre><details open><summary><code>charts/platform/charts/litellm/models/BSC-LT/ALIA-40b-instruct.yaml</code><span class="count">+4 −0</span></summary><pre><span class="at">@@ -8,6 +8,10 @@ models:</span><span>     api_base: https://api.nextbit256.com/v1</span><span>     api_key: os.environ/NEXBIT_API_KEY</span><span>     supports_vision: false</span><span class="add">+    # Nextbit streams the reasoning as plain text, with only a closing &lt;/think&gt; tag (#67)</span><span class="add">+    extra_body:</span><span class="add">+      chat_template_kwargs:</span><span class="add">+        enable_thinking: false</span><span>   model_info:</span><span>     input_cost_per_token: 0.00000030</span><span>     output_cost_per_token: 0.00000060</span></pre></details></main>
+</body>
+</html>

@@ -1,0 +1,252 @@
+From d0f453b599237bbf280f97ae4c7fac4a5ed7be3d Mon Sep 17 00:00:00 2001
+From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 02:31:10 +0800
+Subject: [PATCH 1/2] fix(litellm): apply the 30 s provider cooldown
+
+LiteLLM reads cooldown_time from router_settings only. The chart rendered it
+under litellm_settings, where nothing reads it, so a failing provider was left
+out for the built-in 5 seconds instead of 30.
+---
+ .../charts/litellm/templates/configmap.yaml   |  4 +-
+ .../litellm/tests/test_router_settings.py     | 51 +++++++++++++++++++
+ charts/platform/charts/litellm/values.yaml    |  3 +-
+ 3 files changed, 54 insertions(+), 4 deletions(-)
+ create mode 100644 charts/platform/charts/litellm/tests/test_router_settings.py
+
+diff --git a/charts/platform/charts/litellm/templates/configmap.yaml b/charts/platform/charts/litellm/templates/configmap.yaml
+index 7e93b57..397edd1 100644
+--- a/charts/platform/charts/litellm/templates/configmap.yaml
++++ b/charts/platform/charts/litellm/templates/configmap.yaml
+@@ -129,6 +129,7 @@ data:
+ 
+     router_settings:
+       routing_strategy: "{{ .Values.router.routingStrategy }}"
++      cooldown_time: {{ .Values.router.cooldownTime }}
+       redis_url: "{{ .Values.router.redisUrl | default "os.environ/REDIS_URL" }}"
+       {{- if $allFallbacks }}
+       fallbacks:
+@@ -172,9 +173,6 @@ data:
+       {{- if .Values.config.litellm_settings.allowed_fails }}
+       allowed_fails: {{ .Values.config.litellm_settings.allowed_fails }}
+       {{- end }}
+-      {{- if .Values.config.litellm_settings.cooldown_time }}
+-      cooldown_time: {{ .Values.config.litellm_settings.cooldown_time }}
+-      {{- end }}
+       drop_params: true
+       ssl_verify: false
+       {{- if hasKey .Values.config.litellm_settings "require_auth_for_metrics_endpoint" }}
+diff --git a/charts/platform/charts/litellm/tests/test_router_settings.py b/charts/platform/charts/litellm/tests/test_router_settings.py
+new file mode 100644
+index 0000000..8773fab
+--- /dev/null
++++ b/charts/platform/charts/litellm/tests/test_router_settings.py
+@@ -0,0 +1,51 @@
++"""Helm template tests for the LiteLLM router settings.
++
++LiteLLM ignores config keys it does not know. ``cooldown_time`` used to be
++rendered under ``litellm_settings``, where nothing reads it, so a failing
++provider was left out for the built-in 5 seconds instead of the configured 30.
++"""
++
++from pathlib import Path
++import shutil
++import subprocess
++import unittest
++
++import yaml
++
++
++REPO_ROOT = Path(__file__).resolve().parents[5]
++PLATFORM_CHART_DIR = REPO_ROOT / "charts/platform"
++
++
++def _render_litellm_config(env: str) -> dict:
++    cmd = [
++        "helm",
++        "template",
++        "platform",
++        str(PLATFORM_CHART_DIR),
++        "-f",
++        str(REPO_ROOT / f"argo/environments/{env}/platform-values.yaml"),
++    ]
++    proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
++    config_map = next(
++        d
++        for d in yaml.safe_load_all(proc.stdout)
++        if isinstance(d, dict)
++        and d.get("kind") == "ConfigMap"
++        and d.get("metadata", {}).get("name") == "litellm-config"
++    )
++    return yaml.safe_load(config_map["data"]["config.yaml"])
++
++
++@unittest.skipUnless(shutil.which("helm"), "helm binary is required")
++class TestRouterSettings(unittest.TestCase):
++    def test_cooldown_time_is_rendered_where_the_router_reads_it(self) -> None:
++        for env in ("staging", "prod"):
++            with self.subTest(env=env):
++                config = _render_litellm_config(env)
++                self.assertEqual(config["router_settings"].get("cooldown_time"), 30)
++                self.assertNotIn("cooldown_time", config["litellm_settings"])
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/charts/platform/charts/litellm/values.yaml b/charts/platform/charts/litellm/values.yaml
+index b9dd608..b036b7e 100644
+--- a/charts/platform/charts/litellm/values.yaml
++++ b/charts/platform/charts/litellm/values.yaml
+@@ -97,7 +97,6 @@ config:
+   litellm_settings:
+     num_retries: 5
+     allowed_fails: 1
+-    cooldown_time: 30
+     cache: true
+     require_auth_for_metrics_endpoint: true
+     # Exclude unbounded high-cardinality client_ip (raw X-Forwarded-For chains) from Prometheus
+@@ -153,6 +152,8 @@ env:
+   hideDefaultCredentialsHint: "true"
+ router:
+   routingStrategy: latency-based-routing
++  # Seconds a failing provider is left out. LiteLLM reads it from router_settings only.
++  cooldownTime: 30
+   redisUrl: "os.environ/REDIS_URL"
+ autoscaling:
+   enabled: true
+
+From be0612f6af2f213909ef90677c9f0d636ceac6ba Mon Sep 17 00:00:00 2001
+From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 02:41:45 +0800
+Subject: [PATCH 2/2] fix(litellm): route around providers that fail their
+ health check
+
+A 403 never starts a LiteLLM cooldown, so a provider that refuses every
+call stays in the rotation and each request can pay for a retry. Turn on
+LiteLLM's health check routing for the models that have several providers.
+router.healthCheckRouting switches it off.
+---
+ argo/environments/prod/platform-values.yaml   |  2 ++
+ .../environments/staging/platform-values.yaml |  2 ++
+ .../charts/litellm/templates/configmap.yaml   | 15 ++++++++++++++
+ .../litellm/tests/test_router_settings.py     | 20 ++++++++++++++++++-
+ charts/platform/charts/litellm/values.yaml    |  3 +++
+ 5 files changed, 41 insertions(+), 1 deletion(-)
+
+diff --git a/argo/environments/prod/platform-values.yaml b/argo/environments/prod/platform-values.yaml
+index 2850480..d3fd09c 100644
+--- a/argo/environments/prod/platform-values.yaml
++++ b/argo/environments/prod/platform-values.yaml
+@@ -51,6 +51,8 @@ litellm:
+     redisHostProperty: "LITELLM_REDIS_HOST"
+   prometheus:
+     enabled: true
++  router:
++    healthCheckRouting: true
+   env:
+     corsOrigins: "https://litellm.publicai.co,https://api-internal.publicai.co"
+     corsAllowCredentials: "false"
+diff --git a/argo/environments/staging/platform-values.yaml b/argo/environments/staging/platform-values.yaml
+index 3ee8276..5467b52 100644
+--- a/argo/environments/staging/platform-values.yaml
++++ b/argo/environments/staging/platform-values.yaml
+@@ -35,6 +35,8 @@ litellm:
+     redisHostProperty: "LITELLM_REDIS_HOST"
+   prometheus:
+     enabled: true
++  router:
++    healthCheckRouting: true
+   env:
+     corsOrigins: "https://litellm.ai-staging.chat,https://api-internal.ai-staging.chat"
+     corsAllowCredentials: "false"
+diff --git a/charts/platform/charts/litellm/templates/configmap.yaml b/charts/platform/charts/litellm/templates/configmap.yaml
+index 397edd1..41c6f03 100644
+--- a/charts/platform/charts/litellm/templates/configmap.yaml
++++ b/charts/platform/charts/litellm/templates/configmap.yaml
+@@ -57,6 +57,21 @@ data:
+         "llm_exceptions",
+         "model_deployment_fallbacks",
+       ]
++      {{- $env := (.Values.global | default dict).environment }}
++      {{- $multiProviderModels := list }}
++      {{- range $path, $_ := .Files.Glob "models/**/*.yaml" }}
++        {{- $data := $.Files.Get $path | fromYaml }}
++        {{- if and (gt (len ($data.models | default list)) 1) (has $env ($data.environments | default (list $env))) }}
++          {{- $multiProviderModels = append $multiProviderModels (index $data.models 0).model_name }}
++        {{- end }}
++      {{- end }}
++      {{- if and .Values.router.healthCheckRouting $multiProviderModels }}
++      background_health_checks: true
++      enable_health_check_routing: true
++      health_check_ignore_transient_errors: true
++      background_health_check_model_groups:
++        {{- toYaml $multiProviderModels | nindent 8 }}
++      {{- end }}
+       {{- $allPassthrough := list }}
+       {{- range $path, $_ := .Files.Glob "passthrough/**/*.yaml" }}
+         {{- $data := $.Files.Get $path | fromYaml }}
+diff --git a/charts/platform/charts/litellm/tests/test_router_settings.py b/charts/platform/charts/litellm/tests/test_router_settings.py
+index 8773fab..c605fb4 100644
+--- a/charts/platform/charts/litellm/tests/test_router_settings.py
++++ b/charts/platform/charts/litellm/tests/test_router_settings.py
+@@ -5,6 +5,7 @@ rendered under ``litellm_settings``, where nothing reads it, so a failing
+ provider was left out for the built-in 5 seconds instead of the configured 30.
+ """
+ 
++from collections import Counter
+ from pathlib import Path
+ import shutil
+ import subprocess
+@@ -17,7 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[5]
+ PLATFORM_CHART_DIR = REPO_ROOT / "charts/platform"
+ 
+ 
+-def _render_litellm_config(env: str) -> dict:
++def _render_litellm_config(env: str, *extra_args: str) -> dict:
+     cmd = [
+         "helm",
+         "template",
+@@ -25,6 +26,7 @@ def _render_litellm_config(env: str) -> dict:
+         str(PLATFORM_CHART_DIR),
+         "-f",
+         str(REPO_ROOT / f"argo/environments/{env}/platform-values.yaml"),
++        *extra_args,
+     ]
+     proc = subprocess.run(cmd, check=True, capture_output=True, text=True)
+     config_map = next(
+@@ -46,6 +48,22 @@ class TestRouterSettings(unittest.TestCase):
+                 self.assertEqual(config["router_settings"].get("cooldown_time"), 30)
+                 self.assertNotIn("cooldown_time", config["litellm_settings"])
+ 
++    def test_only_models_with_several_providers_are_probed(self) -> None:
++        for env in ("staging", "prod"):
++            with self.subTest(env=env):
++                config = _render_litellm_config(env)
++                general = config["general_settings"]
++                providers = Counter(m["model_name"] for m in config["model_list"])
++                several = sorted(name for name, count in providers.items() if count > 1)
++                probed = sorted(general.get("background_health_check_model_groups", []))
++                self.assertEqual(probed, several)
++                self.assertEqual(general.get("background_health_checks", False), bool(several))
++                self.assertEqual(general.get("enable_health_check_routing", False), bool(several))
++
++    def test_health_check_routing_can_be_switched_off(self) -> None:
++        config = _render_litellm_config("prod", "--set", "litellm.router.healthCheckRouting=false")
++        self.assertFalse([key for key in config["general_settings"] if "health_check" in key])
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/charts/platform/charts/litellm/values.yaml b/charts/platform/charts/litellm/values.yaml
+index b036b7e..6ad6bee 100644
+--- a/charts/platform/charts/litellm/values.yaml
++++ b/charts/platform/charts/litellm/values.yaml
+@@ -154,6 +154,9 @@ router:
+   routingStrategy: latency-based-routing
+   # Seconds a failing provider is left out. LiteLLM reads it from router_settings only.
+   cooldownTime: 30
++  # Every 5 minutes, probe the providers of each model that has several, and leave out those that
++  # fail until a probe succeeds. Cooldowns are not enough: a 403 never starts one.
++  healthCheckRouting: false
+   redisUrl: "os.environ/REDIS_URL"
+ autoscaling:
+   enabled: true

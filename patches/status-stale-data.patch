@@ -1,0 +1,435 @@
+From 94f80e7be6bb87f1974fed23ac643beb31778165 Mon Sep 17 00:00:00 2001
+From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 02:25:36 +0800
+Subject: [PATCH] fix(status): show data age and flag stale or failed checks
+
+The status page showed the last good result as if it were live, and /api/health read a check that failed before testing any model as zero failures.
+
+- page: always show how old the data is; after 15 minutes, warn and switch to neutral badges ("Last known: Operational")
+- /api/health: add `checked` to each layer and to `summary.by_layer`, existing fields unchanged
+- health-check: keep failure streaks when the check itself fails
+---
+ health-check/main.py                   |  3 +++
+ health-check/test_zuplo_retry.py       | 12 +++++++++
+ status/app/page.js                     |  2 +-
+ status/components/status-dashboard.jsx | 36 +++++++++++++++++++-------
+ status/components/ui/uptime-item.jsx   | 13 ++++++----
+ status/lib/freshness.js                | 19 ++++++++++++++
+ status/lib/freshness.test.mjs          | 24 +++++++++++++++++
+ status/lib/health.js                   | 15 +++++++++--
+ status/lib/health.test.mjs             | 35 +++++++++++++++++++++++++
+ status/lib/metrics.js                  |  2 +-
+ status/lib/metrics.test.mjs            | 13 ++++++++++
+ 11 files changed, 156 insertions(+), 18 deletions(-)
+ create mode 100644 status/lib/freshness.js
+ create mode 100644 status/lib/freshness.test.mjs
+
+diff --git a/health-check/main.py b/health-check/main.py
+index 640f161..082e315 100644
+--- a/health-check/main.py
++++ b/health-check/main.py
+@@ -321,6 +321,9 @@ def _ts_to_iso(ts):
+ 
+ def update_failure_streaks(layer, results, run_ts):
+     """Update consecutive failure counts and first-failure timestamps. Must be called under data_lock."""
++    if not results:
++        # The check itself failed and says nothing about any model, so keep the known outages
++        return
+     streaks = failure_streaks.setdefault(layer, {})
+     seen_keys = set()
+     for item in results:
+diff --git a/health-check/test_zuplo_retry.py b/health-check/test_zuplo_retry.py
+index 7a709ba..9aa5b5f 100644
+--- a/health-check/test_zuplo_retry.py
++++ b/health-check/test_zuplo_retry.py
+@@ -228,6 +228,18 @@ class ZuploRetryUnitTests(unittest.TestCase):
+         self.assertEqual(sleeps, [300.0])
+         self.assertIn("HTTP Error 403", hc_main.zuplo_last_error)
+ 
++    def test_failed_check_keeps_failure_streaks(self):
++        model_down = [{"model": "m1", "success": False, "error": "HTTP Error 503: Service Unavailable"}]
++        hc_main.update_failure_streaks("zuplo", model_down, 1700000000.0)
++        # The next check fails before testing any model, then the one after it reaches m1 again
++        hc_main.update_failure_streaks("zuplo", [], 1700000300.0)
++        hc_main.update_failure_streaks("zuplo", model_down, 1700000600.0)
++
++        self.assertEqual(
++            hc_main.failure_streaks["zuplo"]["m1"],
++            {"consecutive_failures": 2, "failing_since": 1700000000.0},
++        )
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/status/app/page.js b/status/app/page.js
+index 4aac2b8..85266bf 100644
+--- a/status/app/page.js
++++ b/status/app/page.js
+@@ -22,5 +22,5 @@ export default async function HomePage() {
+     userAgent,
+   });
+ 
+-  return <StatusDashboard initialData={initialData} />;
++  return <StatusDashboard initialData={initialData} renderedAt={Date.now()} />;
+ }
+diff --git a/status/components/status-dashboard.jsx b/status/components/status-dashboard.jsx
+index 09e4edc..a8d9e6c 100644
+--- a/status/components/status-dashboard.jsx
++++ b/status/components/status-dashboard.jsx
+@@ -5,13 +5,15 @@ import { Card, CardContent } from "@/components/ui/card";
+ import { Badge } from "@/components/ui/badge";
+ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+ import { UptimeItem } from "@/components/ui/uptime-item";
++import { describeFreshness } from "@/lib/freshness";
+ import {
++  AlertTriangle,
+   Loader2,
+   Cpu,
+   Boxes,
+ } from "lucide-react";
+ 
+-export function StatusDashboard({ initialData }) {
++export function StatusDashboard({ initialData, renderedAt }) {
+   const [data, setData] = useState(
+     initialData || {
+       publicai_router: [],
+@@ -21,8 +23,10 @@ export function StatusDashboard({ initialData }) {
+     }
+   );
+   const [loading, setLoading] = useState(false);
+-  const [lastUpdated, setLastUpdated] = useState(null);
++  const [now, setNow] = useState(renderedAt);
+   const [activeTab, setActiveTab] = useState("publicai-router");
++  const freshness = describeFreshness(data.fetchedAt, now);
++  const stale = Boolean(freshness?.stale);
+ 
+   const sendTelemetry = (event, tab, extra = {}) => {
+     try {
+@@ -56,11 +60,6 @@ export function StatusDashboard({ initialData }) {
+   };
+ 
+   useEffect(() => {
+-    if (initialData?.fetchedAt) {
+-      setLastUpdated(new Date(initialData.fetchedAt));
+-    } else {
+-      setLastUpdated(new Date());
+-    }
+     const navEntry =
+       typeof performance !== "undefined" && performance.getEntriesByType
+         ? performance.getEntriesByType("navigation")[0]
+@@ -79,8 +78,8 @@ export function StatusDashboard({ initialData }) {
+           currentai_router: json.currentai_router || [],
+           supply_model: json.supply_model || [],
+           supply_supplier: json.supply_supplier || [],
++          fetchedAt: json.fetchedAt,
+         });
+-        setLastUpdated(json.fetchedAt ? new Date(json.fetchedAt) : new Date());
+       }
+     } catch (err) {
+       console.error("Failed to fetch live Prometheus metrics:", err);
+@@ -90,12 +89,15 @@ export function StatusDashboard({ initialData }) {
+   };
+ 
+   useEffect(() => {
++    // Measure age on the server clock, so a wrong clock on the visitor's device cannot fake it
++    const clockOffsetMs = renderedAt - Date.now();
+     // Client-side background poll every 60s to sync with server cache
+     const interval = setInterval(() => {
++      setNow(Date.now() + clockOffsetMs);
+       fetchMetrics(false);
+     }, 60000);
+     return () => clearInterval(interval);
+-  }, []);
++  }, [renderedAt]);
+ 
+ 
+   // Standard flat list renderer for Router tabs
+@@ -130,6 +132,7 @@ export function StatusDashboard({ initialData }) {
+             currentLatency={item.currentLatency}
+             avgLatency={item.avgLatency}
+             status={item.status}
++            stale={stale}
+             isOperational={item.isOperational}
+             historyData={item.historyData}
+             startLabel={item.startLabel || "30 days ago"}
+@@ -198,6 +201,7 @@ export function StatusDashboard({ initialData }) {
+                     currentLatency={item.currentLatency}
+                     avgLatency={item.avgLatency}
+                     status={item.status}
++                    stale={stale}
+                     isOperational={item.isOperational}
+                     historyData={item.historyData}
+                     startLabel={item.startLabel || "30 days ago"}
+@@ -270,6 +274,7 @@ export function StatusDashboard({ initialData }) {
+                     currentLatency={item.currentLatency}
+                     avgLatency={item.avgLatency}
+                     status={item.status}
++                    stale={stale}
+                     isOperational={item.isOperational}
+                     historyData={item.historyData}
+                     startLabel={item.startLabel || "30 days ago"}
+@@ -293,8 +298,21 @@ export function StatusDashboard({ initialData }) {
+             <h1 className="text-3xl font-bold tracking-tight">Inference API Status</h1>
+             <p className="text-muted-foreground mt-1">30 day uptime and realtime service availability</p>
+           </div>
++          {freshness && !stale && (
++            <p className="text-sm text-muted-foreground shrink-0">Updated {freshness.label}</p>
++          )}
+         </header>
+ 
++        {stale && (
++          <div
++            role="status"
++            className="mb-6 flex items-start gap-3 rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-400"
++          >
++            <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
++            <p>Last updated {freshness.label}. The statuses below may be out of date.</p>
++          </div>
++        )}
++
+         {/* Status Category Tabs */}
+         <Tabs
+           value={activeTab}
+diff --git a/status/components/ui/uptime-item.jsx b/status/components/ui/uptime-item.jsx
+index 5ede39a..ffde01f 100644
+--- a/status/components/ui/uptime-item.jsx
++++ b/status/components/ui/uptime-item.jsx
+@@ -5,7 +5,7 @@ import { Card, CardContent } from "@/components/ui/card";
+ import { Badge } from "@/components/ui/badge";
+ import { UptimeGraph } from "@/components/ui/uptime-graph";
+ import { cn } from "@/lib/utils";
+-import { CheckCircle2, XCircle, AlertTriangle } from "lucide-react";
++import { CheckCircle2, XCircle, AlertTriangle, Clock } from "lucide-react";
+ 
+ export function UptimeItem({
+   title,
+@@ -16,6 +16,7 @@ export function UptimeItem({
+   avgLatency,
+   isOperational = true,
+   status,
++  stale = false,
+   historyData = [],
+   startLabel = "30 days ago",
+   endLabel = "Today",
+@@ -34,7 +35,9 @@ export function UptimeItem({
+         {/* Title row with percentage stat & latency stats on the right */}
+         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+           <div className="flex items-center gap-2.5">
+-            {isOp ? (
++            {stale ? (
++              <Clock className="h-4 w-4 text-muted-foreground shrink-0" />
++            ) : isOp ? (
+               <CheckCircle2 className="h-4 w-4 text-[#00D26A] shrink-0" />
+             ) : isDegraded ? (
+               <AlertTriangle className="h-4 w-4 text-amber-400 shrink-0" />
+@@ -70,15 +73,15 @@ export function UptimeItem({
+             <div className="flex items-center gap-2">
+               <span className={cn(
+                 "text-sm font-semibold font-mono",
+-                isOp ? "text-[#00D26A]" : isDegraded ? "text-amber-400" : "text-rose-400"
++                stale ? "text-muted-foreground" : isOp ? "text-[#00D26A]" : isDegraded ? "text-amber-400" : "text-rose-400"
+               )}>
+                 {uptimePercentage}
+               </span>
+               <Badge
+-                variant={isOp ? "success" : isDegraded ? "warning" : "destructive"}
++                variant={stale ? "outline" : isOp ? "success" : isDegraded ? "warning" : "destructive"}
+                 className="text-[11px] px-2.5 py-0.5 font-medium"
+               >
+-                {currentStatus}
++                {stale ? `Last known: ${currentStatus}` : currentStatus}
+               </Badge>
+             </div>
+           </div>
+diff --git a/status/lib/freshness.js b/status/lib/freshness.js
+new file mode 100644
+index 0000000..cf53d95
+--- /dev/null
++++ b/status/lib/freshness.js
+@@ -0,0 +1,19 @@
++// Same 15-minute window (last 3 five-minute checks) that metrics.js uses for a model's current status
++const STALE_AFTER_SECONDS = 900;
++
++/**
++ * Describe how old the displayed data is, or return null when nothing was ever fetched.
++ */
++export function describeFreshness(fetchedAt, now) {
++  const fetchedMs = Date.parse(fetchedAt);
++  if (Number.isNaN(fetchedMs)) return null;
++
++  const ageSeconds = Math.max(0, (now - fetchedMs) / 1000);
++  const minutes = Math.floor(ageSeconds / 60);
++
++  let label = "just now";
++  if (minutes >= 60) label = `${Math.floor(minutes / 60)} h ago`;
++  else if (minutes >= 1) label = `${minutes} min ago`;
++
++  return { label, stale: ageSeconds > STALE_AFTER_SECONDS };
++}
+diff --git a/status/lib/freshness.test.mjs b/status/lib/freshness.test.mjs
+new file mode 100644
+index 0000000..d20f877
+--- /dev/null
++++ b/status/lib/freshness.test.mjs
+@@ -0,0 +1,24 @@
++import { describe, it } from "node:test";
++import assert from "node:assert/strict";
++import { describeFreshness } from "./freshness.js";
++
++describe("describeFreshness", () => {
++  const fetchedAt = "2026-12-28T09:21:14Z";
++  const after = (minutes) => describeFreshness(fetchedAt, Date.parse(fetchedAt) + minutes * 60_000);
++
++  it("says how old the data is", () => {
++    assert.deepEqual(after(0.5), { label: "just now", stale: false });
++    assert.deepEqual(after(2), { label: "2 min ago", stale: false });
++    assert.deepEqual(after(185), { label: "3 h ago", stale: true });
++  });
++
++  it("flags data as stale only once it is more than 15 minutes old", () => {
++    assert.equal(after(15).stale, false);
++    assert.equal(after(15.1).stale, true);
++    assert.deepEqual(after(40), { label: "40 min ago", stale: true });
++  });
++
++  it("gives no age when nothing was ever fetched", () => {
++    assert.equal(describeFreshness(null, Date.now()), null);
++  });
++});
+diff --git a/status/lib/health.js b/status/lib/health.js
+index f3400b5..7b4a016 100644
+--- a/status/lib/health.js
++++ b/status/lib/health.js
+@@ -76,6 +76,13 @@ function sanitizeCheckError(rawError) {
+   return "Health check execution failed";
+ }
+ 
++/**
++ * False when a check never ran or failed before testing anything, so that "0 failed" is not read as healthy.
++ */
++function wasChecked(rawLayer) {
++  return Number(rawLayer?.last_run_timestamp) > 0 && !rawLayer?.check_error;
++}
++
+ function buildLayer(rawLayer, { includeSupplier = false, nowSec }) {
+   const intervalSeconds = Number(rawLayer?.interval_seconds) || 300;
+   const lastRunTs = Number(rawLayer?.last_run_timestamp) || 0;
+@@ -126,14 +133,16 @@ function buildLayer(rawLayer, { includeSupplier = false, nowSec }) {
+ 
+   const failed = models.filter((m) => m.status === "error").length;
+   const passed = models.length - failed;
++  const checked = wasChecked(rawLayer);
+ 
+   return {
+     last_run_at: rawLayer?.last_run_at || null,
+     age_seconds: ageSeconds,
+     interval_seconds: intervalSeconds,
+     stale,
++    checked,
+     check_error: sanitizeCheckError(rawLayer?.check_error),
+-    counts: { total: models.length, passed, failed },
++    counts: { checked, total: models.length, passed, failed },
+     models,
+   };
+ }
+@@ -274,6 +283,7 @@ function buildE2ELayer(rawLayer, { nowSec }) {
+   const failed = steps.filter((s) => s.status === "error").length;
+   const skipped = steps.filter((s) => s.status === "skipped").length;
+   const passed = steps.length - failed - skipped;
++  const checked = wasChecked(rawLayer);
+ 
+   const rawTotalDur = rawLayer?.total_duration_seconds;
+   const totalDurationSeconds =
+@@ -301,10 +311,11 @@ function buildE2ELayer(rawLayer, { nowSec }) {
+     age_seconds: ageSeconds,
+     interval_seconds: intervalSeconds,
+     stale,
++    checked,
+     check_error: sanitizeCheckError(rawLayer?.check_error),
+     total_duration_seconds: totalDurationSeconds,
+     chosen_model: chosenModel,
+-    counts: { total: steps.length, passed, failed, skipped },
++    counts: { checked, total: steps.length, passed, failed, skipped },
+     steps,
+   };
+   if (layerAttempts !== null) {
+diff --git a/status/lib/health.test.mjs b/status/lib/health.test.mjs
+index 76c9402..1bccb9e 100644
+--- a/status/lib/health.test.mjs
++++ b/status/lib/health.test.mjs
+@@ -173,3 +173,38 @@ describe("shapeHealthPayload platform_e2e multi-model fallback reporting", () =>
+     assert.equal(failuresOnly.layers.platform_e2e.steps[0].attempted_models.length, 2);
+   });
+ });
++
++describe("shapeHealthPayload checks that tested nothing", () => {
++  const nowSec = 1798450000;
++
++  it("marks a failed or never-run check as unchecked instead of only reporting zero failures", () => {
++    const shaped = shapeHealthPayload(
++      {
++        layers: {
++          suppliers: {
++            last_run_timestamp: nowSec - 10,
++            interval_seconds: 300,
++            results: [{ model: "org/m1:sup1", success: true }],
++          },
++          publicai_router: {
++            last_run_timestamp: nowSec - 10,
++            interval_seconds: 300,
++            check_error: "Error listing models: HTTP Error 502: Bad Gateway",
++            results: [],
++          },
++          zuplo: { last_run_timestamp: nowSec - 10, interval_seconds: 3600, results: [] },
++          platform_e2e: { last_run_timestamp: 0, interval_seconds: 3600, results: [] },
++        },
++      },
++      nowSec
++    );
++
++    const byLayer = shaped.summary.by_layer;
++    assert.deepEqual(byLayer.router, { checked: false, total: 0, passed: 0, failed: 0 });
++    assert.equal(byLayer.platform_e2e.checked, false);
++    assert.equal(byLayer.suppliers.checked, true);
++    assert.equal(byLayer.zuplo.checked, true);
++    assert.equal(shaped.layers.router.checked, false);
++    assert.equal(shaped.layers.suppliers.checked, true);
++  });
++});
+diff --git a/status/lib/metrics.js b/status/lib/metrics.js
+index d3f549c..2d52ceb 100644
+--- a/status/lib/metrics.js
++++ b/status/lib/metrics.js
+@@ -620,7 +620,7 @@ function startMetricsRefresh(slot, backend) {
+           currentai_router: [],
+           supply_model: [],
+           supply_supplier: [],
+-          fetchedAt: new Date().toISOString(),
++          fetchedAt: null, // Nothing was fetched, so there is no age to show
+         };
+       });
+   }
+diff --git a/status/lib/metrics.test.mjs b/status/lib/metrics.test.mjs
+index 64c1b94..63c3d85 100644
+--- a/status/lib/metrics.test.mjs
++++ b/status/lib/metrics.test.mjs
+@@ -344,6 +344,19 @@ describe("fetchAllMetrics and getCachedMetrics error propagation and stale-data
+     assert.equal(afterTimeout.publicai_router[0].uptimePercentage, "100.00%");
+   });
+ 
++  it("returns no fetchedAt when the first fetch fails and there is no data to fall back to", async () => {
++    handler = (req, res) => {
++      res.writeHead(503, { "Content-Type": "text/plain" });
++      res.end("upstream down");
++    };
++
++    const data = await getCachedMetrics(true, "prometheus");
++    assert.deepEqual(data.publicai_router, []);
++    assert.equal(data.fetchedAt, null);
++    // Allow sibling parallel fetches from Promise.all to finish cleanly before server.close()
++    await new Promise((r) => setTimeout(r, 20));
++  });
++
+   it("rejects Prometheus status=error payloads instead of silently returning empty arrays", async () => {
+     handler = (req, res) => {
+       res.writeHead(200, { "Content-Type": "application/json" });

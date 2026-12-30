@@ -1,0 +1,661 @@
+From 1d68e3b84aad6b2e54de7704f6cd111634f20df2 Mon Sep 17 00:00:00 2001
+From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 02:49:06 +0800
+Subject: [PATCH] feat(litellm): say which host and country answered
+
+One model can have several hosts in several countries, but only LiteLLM knows
+which one replied. A new callback adds "provenance" (model, provider, country)
+to the answer, and an Open WebUI Function shows it under the model name.
+
+Off by default, on in staging: litellm.answerProvenance.enabled
+---
+ .github/workflows/test-litellm-glue.yml       |   3 +
+ .../environments/staging/platform-values.yaml |   2 +
+ .../litellm/custom_answer_provenance.py       | 148 +++++++++
+ .../charts/litellm/templates/configmap.yaml   |   3 +
+ .../custom-answer-provenance-configmap.yaml   |   8 +
+ .../charts/litellm/templates/deployment.yaml  |  10 +-
+ .../tests/test_custom_answer_provenance.py    | 314 ++++++++++++++++++
+ charts/platform/charts/litellm/values.yaml    |   3 +
+ community/owui_functions/answer_provenance.py |  39 +++
+ developer/docs/add-inference-provider.md      |   1 +
+ 10 files changed, 530 insertions(+), 1 deletion(-)
+ create mode 100644 charts/platform/charts/litellm/custom_answer_provenance.py
+ create mode 100644 charts/platform/charts/litellm/templates/custom-answer-provenance-configmap.yaml
+ create mode 100644 charts/platform/charts/litellm/tests/test_custom_answer_provenance.py
+ create mode 100644 community/owui_functions/answer_provenance.py
+
+diff --git a/.github/workflows/test-litellm-glue.yml b/.github/workflows/test-litellm-glue.yml
+index 5ba172c..d092a7a 100644
+--- a/.github/workflows/test-litellm-glue.yml
++++ b/.github/workflows/test-litellm-glue.yml
+@@ -5,7 +5,10 @@ on:
+     paths:
+       - "charts/platform/charts/litellm/custom_auth.py"
+       - "charts/platform/charts/litellm/custom_lago_callback.py"
++      - "charts/platform/charts/litellm/custom_answer_provenance.py"
++      - "charts/platform/charts/litellm/models/**"
+       - "charts/platform/charts/litellm/tests/**"
++      - "community/owui_functions/answer_provenance.py"
+       - ".github/workflows/test-litellm-glue.yml"
+ 
+ jobs:
+diff --git a/argo/environments/staging/platform-values.yaml b/argo/environments/staging/platform-values.yaml
+index 3ee8276..203a036 100644
+--- a/argo/environments/staging/platform-values.yaml
++++ b/argo/environments/staging/platform-values.yaml
+@@ -35,6 +35,8 @@ litellm:
+     redisHostProperty: "LITELLM_REDIS_HOST"
+   prometheus:
+     enabled: true
++  answerProvenance:
++    enabled: true
+   env:
+     corsOrigins: "https://litellm.ai-staging.chat,https://api-internal.ai-staging.chat"
+     corsAllowCredentials: "false"
+diff --git a/charts/platform/charts/litellm/custom_answer_provenance.py b/charts/platform/charts/litellm/custom_answer_provenance.py
+new file mode 100644
+index 0000000..1677757
+--- /dev/null
++++ b/charts/platform/charts/litellm/custom_answer_provenance.py
+@@ -0,0 +1,148 @@
++"""
++Custom LiteLLM callback that says which host computed each chat answer, and where.
++
++One model can be served by several hosts in several countries. The router picks one per
++request, and another one if the first fails. LiteLLM reports that host only in response
++headers, which Open WebUI Functions cannot read, so this callback adds it to the answer
++itself, next to "choices":
++
++    "provenance": {
++        "model": "swiss-ai/apertus-v1.5-70b",
++        "provider": "Infomaniak",
++        "country": "CH",
++        "location": "Switzerland",
++        "cached": false
++    }
++
++In a stream it is on the chunk that carries finish_reason. OpenAI clients ignore fields
++they do not know.
++
++HOSTS is the only place to edit when a provider is added. Write a country only when a
++public page of the provider says where the model runs, and put that page above the line.
++A host that is not in the table is reported as unknown, never guessed.
++"""
++
++from typing import Any, AsyncGenerator, Dict, NamedTuple, Optional
++from urllib.parse import urlsplit
++
++from litellm import get_api_base
++from litellm._logging import verbose_logger
++from litellm.integrations.custom_logger import CustomLogger
++from litellm.proxy._types import UserAPIKeyAuth
++
++UNKNOWN = "unknown"
++
++
++class Host(NamedTuple):
++    provider: str
++    country: str = UNKNOWN  # ISO 3166-1 alpha-2 code
++    location: str = UNKNOWN  # what people read
++
++
++UNKNOWN_HOST = Host(UNKNOWN)
++
++HOSTS: Dict[str, Host] = {
++    # https://www.infomaniak.com/en/hosting/llm-api
++    "api.infomaniak.com": Host("Infomaniak", "CH", "Switzerland"),
++    # https://documentation.phoeniqs.com/maas/
++    "maas.phoeniqs.com": Host("Phoeniqs", "CH", "Switzerland"),
++    # https://www.swisscom.ch/en/business/enterprise/offer/platforms-applications/data-driven-business/swiss-ai-platform.html
++    "api.swisscom.com": Host("Swisscom", "CH", "Switzerland"),
++    # https://www.scaleway.com/en/docs/generative-apis/faq
++    "api.scaleway.ai": Host("Scaleway", "FR", "France"),
++    # https://www.plgrid.pl/en/
++    "llmlab.plgrid.pl": Host("PLGrid", "PL", "Poland"),
++    # https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-regions.html
++    # Not for cross-region model ids ("eu.", "us.", "global."), which may run elsewhere.
++    "bedrock-runtime.eu-central-1.amazonaws.com": Host("AWS Bedrock", "DE", "Germany"),
++    "bedrock-runtime.us-east-1.amazonaws.com": Host(
++        "AWS Bedrock", "US", "United States"
++    ),
++    # https://docs.mistral.ai/inference/regional-inference
++    "api.eu.mistral.ai": Host("Mistral AI", location="EU or EFTA"),
++    "api.mistral.ai": Host("Mistral AI"),
++    # Global endpoint, no country given: https://www.nextbit256.com/docs/dpa
++    "api.nextbit256.com": Host("Nextbit 256"),
++    # No public page found that says where the model runs.
++    "api.sea-lion.ai": Host("AI Singapore"),
++    "api.featherless.ai": Host("Featherless"),
++    # These two pass the request on to another company, chosen per request.
++    "openrouter.ai": Host("OpenRouter"),
++    "router.huggingface.co": Host("Hugging Face"),
++}
++
++
++def _get_llm_router() -> Any:
++    try:
++        from litellm.proxy import proxy_server
++
++        return getattr(proxy_server, "llm_router", None)
++    except Exception:
++        return None
++
++
++def _host_name(litellm_params: Any) -> Optional[str]:
++    """Host name a deployment is called on. Bedrock has a region instead of a URL."""
++    region = litellm_params.get("aws_region_name")
++    if region:
++        return f"bedrock-runtime.{region}.amazonaws.com"
++    api_base = get_api_base(
++        model=litellm_params.get("model") or "", optional_params=litellm_params
++    )
++    return urlsplit(api_base or "").hostname
++
++
++def _label(answer: Any, data: dict) -> None:
++    """
++    Label a whole answer, or the last chunk of a stream. Never raises.
++
++    The deployment comes from LiteLLM's log of the request, which follows every retry
++    and fallback. The answer names it too, but there a host could overwrite it.
++    """
++    # LiteLLM passes unknown fields on, so a host could also send a label of its own.
++    (getattr(answer, "model_extra", None) or {}).pop("provenance", None)
++
++    choices = getattr(answer, "choices", None) or []
++    if not any(getattr(choice, "finish_reason", None) for choice in choices):
++        return
++    try:
++        log = data["litellm_logging_obj"]
++        deployment = _get_llm_router().get_deployment(
++            model_id=log.litellm_params["model_info"]["id"]
++        )
++        if deployment is None:
++            return
++        cached = bool((log.caching_details or {}).get("cache_hit"))
++        host = UNKNOWN_HOST  # the cache does not record which host wrote the text
++        if not cached:
++            host = HOSTS.get(_host_name(deployment.litellm_params), UNKNOWN_HOST)
++        answer.provenance = {
++            "model": deployment.model_name,
++            "provider": host.provider,
++            "country": host.country,
++            "location": host.location,
++            "cached": cached,
++        }
++    except Exception as e:
++        verbose_logger.error(f"Error in AnswerProvenanceCallback: {e}")
++
++
++class AnswerProvenanceCallback(CustomLogger):
++    async def async_post_call_success_hook(
++        self, data: dict, user_api_key_dict: Optional[UserAPIKeyAuth], response: Any
++    ) -> Any:
++        _label(response, data)
++        return response
++
++    async def async_post_call_streaming_iterator_hook(
++        self,
++        user_api_key_dict: Optional[UserAPIKeyAuth],
++        response: Any,
++        request_data: dict,
++    ) -> AsyncGenerator[Any, None]:
++        async for chunk in response:
++            _label(chunk, request_data)
++            yield chunk
++
++
++answer_provenance_callback = AnswerProvenanceCallback()
+diff --git a/charts/platform/charts/litellm/templates/configmap.yaml b/charts/platform/charts/litellm/templates/configmap.yaml
+index 7e93b57..95a5df3 100644
+--- a/charts/platform/charts/litellm/templates/configmap.yaml
++++ b/charts/platform/charts/litellm/templates/configmap.yaml
+@@ -199,6 +199,9 @@ data:
+       callbacks:
+         - "custom_model_mode_guard.model_mode_guard_callback"
+         - "custom_error_messages.error_message_callback"
++        {{- if .Values.answerProvenance.enabled }}
++        - "custom_answer_provenance.answer_provenance_callback"
++        {{- end }}
+         {{- if .Values.lago.enabled }}
+         - "custom_lago_callback.lago_callback"
+         {{- end }}
+diff --git a/charts/platform/charts/litellm/templates/custom-answer-provenance-configmap.yaml b/charts/platform/charts/litellm/templates/custom-answer-provenance-configmap.yaml
+new file mode 100644
+index 0000000..96491b7
+--- /dev/null
++++ b/charts/platform/charts/litellm/templates/custom-answer-provenance-configmap.yaml
+@@ -0,0 +1,8 @@
++apiVersion: v1
++kind: ConfigMap
++metadata:
++  name: {{ .Values.app.name }}-custom-answer-provenance
++  namespace: {{ .Values.global.namespace | default "web-services" }}
++data:
++  custom_answer_provenance.py: |
++{{ .Files.Get "custom_answer_provenance.py" | indent 4 }}
+diff --git a/charts/platform/charts/litellm/templates/deployment.yaml b/charts/platform/charts/litellm/templates/deployment.yaml
+index 9194dca..0a121f8 100644
+--- a/charts/platform/charts/litellm/templates/deployment.yaml
++++ b/charts/platform/charts/litellm/templates/deployment.yaml
+@@ -27,6 +27,7 @@ spec:
+         checksum/custom-lago-callback: {{ include (print $.Template.BasePath "/custom-lago-callback-configmap.yaml") . | sha256sum }}
+         checksum/custom-error-messages: {{ include (print $.Template.BasePath "/custom-error-messages-configmap.yaml") . | sha256sum }}
+         checksum/custom-model-mode-guard: {{ include (print $.Template.BasePath "/custom-model-mode-guard-configmap.yaml") . | sha256sum }}
++        checksum/custom-answer-provenance: {{ include (print $.Template.BasePath "/custom-answer-provenance-configmap.yaml") . | sha256sum }}
+         {{- /* Only advertise unauthenticated pod-discovery annotations when /metrics does not require auth;
+                authenticated scraping is handled by dedicated Prometheus and ClickStack scrape jobs. */}}
+         {{- $requireMetricsAuth := true }}
+@@ -273,6 +274,10 @@ spec:
+               mountPath: /app/custom_model_mode_guard.py
+               subPath: custom_model_mode_guard.py
+               readOnly: true
++            - name: custom-answer-provenance-volume
++              mountPath: /app/custom_answer_provenance.py
++              subPath: custom_answer_provenance.py
++              readOnly: true
+           ports:
+             - containerPort: {{ .Values.app.port }}
+           {{- if and .Values.app.preStop .Values.app.preStop.enabled }}
+@@ -328,4 +333,7 @@ spec:
+             name: {{ .Values.app.name }}-custom-error-messages
+         - name: custom-model-mode-guard-volume
+           configMap:
+-            name: {{ .Values.app.name }}-custom-model-mode-guard
+\ No newline at end of file
++            name: {{ .Values.app.name }}-custom-model-mode-guard
++        - name: custom-answer-provenance-volume
++          configMap:
++            name: {{ .Values.app.name }}-custom-answer-provenance
+diff --git a/charts/platform/charts/litellm/tests/test_custom_answer_provenance.py b/charts/platform/charts/litellm/tests/test_custom_answer_provenance.py
+new file mode 100644
+index 0000000..ef62912
+--- /dev/null
++++ b/charts/platform/charts/litellm/tests/test_custom_answer_provenance.py
+@@ -0,0 +1,314 @@
++#!/usr/bin/env python3
++"""Unit tests for custom_answer_provenance.py, its Helm wiring and its chat Function."""
++
++from __future__ import annotations
++
++import copy
++import importlib.util
++import shutil
++import subprocess
++import sys
++import types
++import unittest
++from pathlib import Path
++from types import SimpleNamespace
++from typing import Any
++from unittest import mock
++
++import yaml
++
++LITELLM_CHART_DIR = Path(__file__).resolve().parents[1]
++PLATFORM_CHART_DIR = LITELLM_CHART_DIR.parents[1]
++REPO_ROOT = PLATFORM_CHART_DIR.parents[1]
++
++# LiteLLM knows the address of these providers, so model files may leave it out.
++DEFAULT_API_BASE = {"mistral": "https://api.mistral.ai/v1"}
++
++
++def _get_api_base(model: str, optional_params: dict) -> str | None:
++    return optional_params.get("api_base") or DEFAULT_API_BASE.get(model.split("/")[0])
++
++
++def _deployment(name: str, **litellm_params: str) -> SimpleNamespace:
++    return SimpleNamespace(model_name=name, litellm_params=litellm_params)
++
++
++DEPLOYMENTS = {
++    "id-swiss": _deployment(
++        "swiss-ai/apertus-v1.5-70b",
++        model="openai/swiss-ai/Apertus-v1.5-70B",
++        api_base="https://api.infomaniak.com/2/ai/123456/openai/v1",
++    ),
++    "id-bedrock": _deployment(
++        "mistralai/mistral-large-3-fallback",
++        model="bedrock/mistral.mistral-large-3-675b-instruct",
++        aws_region_name="us-east-1",
++    ),
++    "id-unlisted": _deployment(
++        "some/model", model="openai/m", api_base="https://api.infomaniak.com.example/v1"
++    ),
++}
++
++SWISS = {
++    "model": "swiss-ai/apertus-v1.5-70b",
++    "provider": "Infomaniak",
++    "country": "CH",
++    "location": "Switzerland",
++    "cached": False,
++}
++
++HTML = "<img src=x onerror=\"alert('host')\">"
++
++
++class FakeCustomLogger:
++    def __init__(self, **kwargs: Any) -> None:
++        pass
++
++
++def _load_module(router: Any) -> tuple[types.ModuleType, dict[str, Any]]:
++    stubs = {
++        name: types.ModuleType(name)
++        for name in (
++            "litellm",
++            "litellm._logging",
++            "litellm.integrations",
++            "litellm.integrations.custom_logger",
++            "litellm.proxy",
++            "litellm.proxy._types",
++            "litellm.proxy.proxy_server",
++        )
++    }
++    stubs["litellm"].get_api_base = _get_api_base
++    stubs["litellm._logging"].verbose_logger = mock.MagicMock()
++    stubs["litellm.integrations.custom_logger"].CustomLogger = FakeCustomLogger
++    stubs["litellm.proxy._types"].UserAPIKeyAuth = SimpleNamespace
++    stubs["litellm.proxy.proxy_server"].llm_router = router
++    stubs["litellm.proxy"].proxy_server = stubs["litellm.proxy.proxy_server"]
++
++    spec = importlib.util.spec_from_file_location(
++        "custom_answer_provenance_under_test",
++        LITELLM_CHART_DIR / "custom_answer_provenance.py",
++    )
++    module = importlib.util.module_from_spec(spec)
++    with mock.patch.dict(sys.modules, stubs):
++        spec.loader.exec_module(module)
++    return module, stubs
++
++
++class FakeAnswer(SimpleNamespace):
++    """Like LiteLLM's answers, which keep every unknown field a host sends."""
++
++    @property
++    def model_extra(self) -> dict[str, Any]:
++        return self.__dict__
++
++
++def _answer(finish_reason: str | None = "stop", **sent_by_host: Any) -> FakeAnswer:
++    choices = [SimpleNamespace(finish_reason=finish_reason)]
++    return FakeAnswer(choices=choices, **sent_by_host)
++
++
++def _request(model_id: str, cached: bool = False) -> dict[str, Any]:
++    """What LiteLLM keeps about a request that "model_id" has answered."""
++    log = SimpleNamespace(
++        litellm_params={"model_info": {"id": model_id}},
++        caching_details={"cache_hit": True} if cached else None,
++    )
++    return {"litellm_logging_obj": log}
++
++
++class AnswerProvenanceTests(unittest.IsolatedAsyncioTestCase):
++    def setUp(self) -> None:
++        router = SimpleNamespace(
++            get_deployment=lambda model_id: DEPLOYMENTS.get(model_id)
++        )
++        self.module, stubs = _load_module(router)
++        self.proxy_server = stubs["litellm.proxy.proxy_server"]
++        self.callback = self.module.answer_provenance_callback
++        patcher = mock.patch.dict(sys.modules, stubs)
++        patcher.start()
++        self.addCleanup(patcher.stop)
++
++    async def _whole(self, request: dict[str, Any], answer: Any = None) -> Any:
++        answer = answer or _answer()
++        returned = await self.callback.async_post_call_success_hook(
++            request, None, answer
++        )
++        self.assertIs(returned, answer)
++        return getattr(answer, "provenance", None)
++
++    async def _stream(self, request: dict[str, Any], chunks: list[Any]) -> list[Any]:
++        async def stream():
++            for chunk in chunks:
++                yield chunk
++
++        hook = self.callback.async_post_call_streaming_iterator_hook
++        passed_on = [chunk async for chunk in hook(None, stream(), request)]
++        self.assertEqual([id(c) for c in passed_on], [id(c) for c in chunks])
++        return [getattr(chunk, "provenance", None) for chunk in passed_on]
++
++    async def test_whole_answer_names_the_host_that_replied(self) -> None:
++        # Exact comparison: no address, account number or deployment id gets out.
++        self.assertEqual(await self._whole(_request("id-swiss")), SWISS)
++
++    async def test_stream_labels_only_the_finishing_chunk(self) -> None:
++        chunks = [_answer(None), _answer(), FakeAnswer(choices=[], usage={})]
++        labels = await self._stream(_request("id-swiss"), chunks)
++        self.assertEqual(labels, [None, SWISS, None])
++
++    async def test_host_is_read_when_the_stream_ends(self) -> None:
++        # The first host failed before any text, so LiteLLM moved on to another one.
++        request = _request("id-bedrock")
++
++        async def stream():
++            yield _answer(None)
++            request["litellm_logging_obj"].litellm_params = {
++                "model_info": {"id": "id-swiss"}
++            }
++            yield _answer()
++
++        hook = self.callback.async_post_call_streaming_iterator_hook
++        chunks = [chunk async for chunk in hook(None, stream(), request)]
++        self.assertEqual(chunks[-1].provenance, SWISS)
++
++    async def test_bedrock_host_comes_from_the_region(self) -> None:
++        label = await self._whole(_request("id-bedrock"))
++        self.assertEqual((label["provider"], label["country"]), ("AWS Bedrock", "US"))
++
++    async def test_unlisted_host_is_unknown(self) -> None:
++        label = await self._whole(_request("id-unlisted"))
++        self.assertEqual(
++            (label["provider"], label["country"], label["location"]), ("unknown",) * 3
++        )
++
++    async def test_cached_answer_names_no_host(self) -> None:
++        cached = {
++            "model": "swiss-ai/apertus-v1.5-70b",
++            "provider": "unknown",
++            "country": "unknown",
++            "location": "unknown",
++            "cached": True,
++        }
++        request = _request("id-swiss", cached=True)
++        self.assertEqual(await self._whole(request), cached)
++        self.assertEqual(await self._stream(request, [_answer()]), [cached])
++
++    async def test_host_cannot_write_its_own_label(self) -> None:
++        forged = {
++            "provenance": {"provider": HTML, "country": "CH"},
++            "_hidden_params": {"model_id": "id-swiss", "cache_hit": True},
++        }
++        real = await self._whole(_request("id-bedrock"))
++        whole = await self._whole(_request("id-bedrock"), _answer(**forged))
++        chunks = [_answer(None, **forged), _answer(**forged)]
++        stream = await self._stream(_request("id-bedrock"), chunks)
++        self.assertEqual((whole, stream), (real, [None, real]))
++        # Also when there is no label to put in its place.
++        removed = await self._whole(_request("id-removed"), _answer(**forged))
++        self.assertIsNone(removed)
++
++    async def test_no_label_when_the_deployment_is_not_known(self) -> None:
++        self.assertIsNone(await self._whole(_request("id-removed")))
++        self.assertIsNone(await self._whole({}))
++        self.proxy_server.llm_router = None
++        self.assertIsNone(await self._whole(_request("id-swiss")))
++
++    async def test_other_answers_pass_through(self) -> None:
++        request = _request("id-swiss")
++        self.assertIsNone(await self._whole(request, FakeAnswer(data=[])))
++        self.assertEqual(await self._stream(request, [b"event: ping"]), [None])
++
++    def test_every_model_file_host_is_listed(self) -> None:
++        for path in sorted((LITELLM_CHART_DIR / "models").rglob("*.yaml")):
++            config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
++            for model in config.get("models") or []:
++                host = self.module._host_name(model["litellm_params"])
++                with self.subTest(model=model["model_name"], host=host):
++                    self.assertIn(
++                        host,
++                        self.module.HOSTS,
++                        "Add this host to HOSTS in custom_answer_provenance.py. "
++                        "Leave the country out if no public page gives it.",
++                    )
++
++
++class ChatFunctionTests(unittest.IsolatedAsyncioTestCase):
++    def setUp(self) -> None:
++        path = REPO_ROOT / "community/owui_functions/answer_provenance.py"
++        spec = importlib.util.spec_from_file_location("chat_function_under_test", path)
++        module = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(module)
++        self.filter = module.Filter()
++
++    async def _shown(self, event: dict[str, Any]) -> list[str]:
++        """Status lines shown for one chunk, which must come out unchanged."""
++        emitter, before = mock.AsyncMock(), copy.deepcopy(event)
++        self.assertIs(await self.filter.stream(event, emitter), event)
++        self.assertEqual(event, before)
++        return [call.args[0]["data"]["description"] for call in emitter.await_args_list]
++
++    async def test_line_under_the_model_name(self) -> None:
++        unknown = {"provider": "unknown", "location": "unknown"}
++        for label, line in (
++            (SWISS, "Apertus v1.5 70b · Infomaniak · Switzerland"),
++            (SWISS | unknown, "Apertus v1.5 70b · provider unknown · location unknown"),
++            (SWISS | unknown | {"cached": True}, "Apertus v1.5 70b · cached answer"),
++        ):
++            with self.subTest(line=line):
++                self.assertEqual(await self._shown({"provenance": label}), [line])
++
++    async def test_nothing_is_shown_without_a_label(self) -> None:
++        for event in ({"choices": []}, {"provenance": None}, {"provenance": HTML}):
++            with self.subTest(event=event):
++                self.assertEqual(await self._shown(event), [])
++
++    async def test_names_are_shown_as_plain_text(self) -> None:
++        for field in ("model", "provider", "location"):
++            for text in (HTML, "<script>alert(1)</script>", "[x](javascript:y) {{z}}"):
++                with self.subTest(field=field, text=text):
++                    [line] = await self._shown({"provenance": SWISS | {field: text}})
++                    self.assertNotRegex(line, r"[<>\"&=\[\]{}$`]")
++
++
++@unittest.skipUnless(shutil.which("helm"), "helm binary is required")
++class AnswerProvenanceHelmWiringTests(unittest.TestCase):
++    def test_module_is_mounted_and_enabled_in_staging_only(self) -> None:
++        for env, enabled in (("prod", False), ("staging", True)):
++            with self.subTest(env=env):
++                values = REPO_ROOT / "argo/environments" / env / "platform-values.yaml"
++                rendered = subprocess.run(
++                    ["helm", "template", "platform", str(PLATFORM_CHART_DIR)]
++                    + ["-f", str(values)],
++                    check=True,
++                    capture_output=True,
++                    encoding="utf-8",
++                ).stdout
++                docs = {
++                    (doc["kind"], doc["metadata"]["name"]): doc
++                    for doc in yaml.safe_load_all(rendered)
++                    if doc
++                }
++
++                config_map = docs[("ConfigMap", "litellm-custom-answer-provenance")]
++                self.assertIn("custom_answer_provenance.py", config_map["data"])
++
++                pod = docs[("Deployment", "litellm")]["spec"]["template"]
++                self.assertIn(
++                    "checksum/custom-answer-provenance", pod["metadata"]["annotations"]
++                )
++                mounts = pod["spec"]["containers"][0]["volumeMounts"]
++                self.assertIn(
++                    "/app/custom_answer_provenance.py",
++                    [mount["mountPath"] for mount in mounts],
++                )
++
++                config = docs[("ConfigMap", "litellm-config")]["data"]["config.yaml"]
++                callbacks = yaml.safe_load(config)["litellm_settings"]["callbacks"]
++                self.assertEqual(
++                    "custom_answer_provenance.answer_provenance_callback" in callbacks,
++                    enabled,
++                )
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/charts/platform/charts/litellm/values.yaml b/charts/platform/charts/litellm/values.yaml
+index b9dd608..06d8470 100644
+--- a/charts/platform/charts/litellm/values.yaml
++++ b/charts/platform/charts/litellm/values.yaml
+@@ -178,6 +178,9 @@ lago:
+   eventCode: public_ai_models
+   chargeBy: end_user_id
+   apiBase: https://lago-api.publicai.co
++# Adds "provenance" (host and country) to chat answers, see custom_answer_provenance.py
++answerProvenance:
++  enabled: false
+ prometheus:
+   enabled: false
+ otel:
+diff --git a/community/owui_functions/answer_provenance.py b/community/owui_functions/answer_provenance.py
+new file mode 100644
+index 0000000..1608534
+--- /dev/null
++++ b/community/owui_functions/answer_provenance.py
+@@ -0,0 +1,39 @@
++import re
++
++
++class Filter:
++    """
++    Shows which host computed an answer: "Apertus v1.5 70b · Infomaniak · Switzerland".
++
++    The router adds this to the last chunk of the answer when answerProvenance is
++    enabled, see charts/platform/charts/litellm/custom_answer_provenance.py. Without it,
++    do not install this Function. The line is a status, not a part of the answer, so it
++    is never sent back to the model.
++    """
++
++    def describe(self, provenance: dict) -> str:
++        model = str(provenance.get("model")).split("/")[-1].replace("-", " ")
++        parts = [model[:1].upper() + model[1:]]
++        if provenance.get("cached"):
++            parts.append("cached answer")
++        else:
++            for field in ("provider", "location"):
++                value = str(provenance.get(field, "unknown"))
++                parts.append(f"{field} unknown" if value == "unknown" else value)
++        # Plain text only: no character that could open a tag, a link or a template.
++        return re.sub(r"[^\w .,:+()'·-]", "", " · ".join(parts))[:120]
++
++    async def stream(self, event: dict, __event_emitter__=None) -> dict:
++        provenance = event.get("provenance")
++        if isinstance(provenance, dict) and __event_emitter__:
++            await __event_emitter__(
++                {
++                    "type": "status",
++                    "data": {
++                        "description": self.describe(provenance),
++                        "done": True,
++                        "hidden": False,
++                    },
++                }
++            )
++        return event
+diff --git a/developer/docs/add-inference-provider.md b/developer/docs/add-inference-provider.md
+index 484d5a3..175bbd1 100644
+--- a/developer/docs/add-inference-provider.md
++++ b/developer/docs/add-inference-provider.md
+@@ -266,6 +266,7 @@ models:
+ | **3** | **Container Env** | [`charts/platform/charts/litellm/templates/deployment.yaml`](/charts/platform/charts/litellm/templates/deployment.yaml) | Exposes API key secret to LiteLLM container |
+ | **4** | **Lago Catalog** | [`charts/platform/lago-catalog.yaml`](/charts/platform/lago-catalog.yaml) | Declares model in billable metric filter and plan charge pricing (synced automatically on deploy) |
+ | **5** | **OpenWebUI** *(if chat)* | [`charts/chat/models.yaml`](/charts/chat/models.yaml) | Declares model name, avatar, capabilities, and system prompt (synced automatically on deploy) |
++| **6** | **Host Country** *(if new host)* | [`charts/platform/charts/litellm/custom_answer_provenance.py`](/charts/platform/charts/litellm/custom_answer_provenance.py) | Adds the host to `HOSTS`, with the public page that says where the model runs. Leave the country out if there is none |
+ 
+ ---
+ 

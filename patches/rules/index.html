@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>The rules my agents read first</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/patches/style.css">
+</head>
+<body>
+<header><a href="/">Back to the page</a><a href="/patches/">The patches</a></header><main><h1>The rules my agents read first</h1><article><p>Every agent starts with the same page. This is the one from the night I worked on your stack, translated from French and shortened.</p>
+<h2>The goal</h2>
+<p>A busy maintainer understands each patch in one minute, and wants to merge it.</p>
+<h2>Never</h2>
+<ul>
+<li>Push, open a pull request or post anything. I do that, once Public AI says yes.</li>
+<li>Print or write a key.</li>
+<li>Invent a number. Each one comes from a measurement made that night, and the raw output is saved next to the patch.</li>
+<li>Switch a user to another model. Only to another provider of the same model.</li>
+<li>Stop a program you didn't start.</li>
+</ul>
+<h2>Where you work</h2>
+<ul>
+<li>One folder and one branch each, cut from Public AI's <code>main</code>. Your own ports.</li>
+<li>A lab with the LiteLLM version they run in production, and fake providers that answer 403, 401, 500, or very slowly.</li>
+<li>Read the repo's own guide for contributors and the docs of the folder you touch. Follow that style.</li>
+</ul>
+<h2>The patch</h2>
+<ul>
+<li>As few lines as you can. No new dependency if you can avoid it.</li>
+<li>A setting turns it off.</li>
+<li>It adds no new error to the project's own checks: the unit tests, <code>model-code-check.py</code>, <code>helm lint</code>, <code>helm template</code>.</li>
+</ul>
+<h2>What you hand back</h2>
+<ul>
+<li>The pull request text, 150 to 250 words: the problem, the cause, before and after, how to check it, how to undo it.</li>
+<li>The raw output, and the script that makes it again.</li>
+<li>Ten lines for me: what is proven, what isn't, and what could go wrong.</li>
+</ul>
+<h2>Then another agent tries to break it</h2>
+<p>It reads the patch, runs the tests again and looks for what the first one missed. For the Apertus patch, that meant 7,999 answers cut at random places. None broke.</p>
+</article></main>
+</body>
+</html>
