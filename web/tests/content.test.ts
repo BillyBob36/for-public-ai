@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { recordedAnswers } from '../mock/recorded';
 import { content } from '../src/content';
 
 /** Every plain text of the page, with the place it comes from. */
@@ -12,5 +13,18 @@ describe('the words of the page', () => {
   it('has no long dash and nothing left to fill in', () => {
     const wrong = texts(content).filter(([, text]) => /[\u2013\u2014]|TODO|TBD|lorem|draft/i.test(text));
     expect(wrong).toEqual([]);
+  });
+
+  it('never shows a text that was cut with brackets', () => {
+    const shown = [...texts(content), ...texts(recordedAnswers(), 'recorded')];
+    expect(shown.filter(([, text]) => /\[\s*(?:…|\.\.\.)\s*\]/.test(text))).toEqual([]);
+  });
+
+  it('gives the English for everything that is in another language', () => {
+    for (const { language, lang, text, meaning } of content.chat.suggestions) {
+      expect(language, text).not.toBe('');
+      expect(meaning !== '', text).toBe(lang !== 'en');
+    }
+    for (const { answer, english, lang } of recordedAnswers()) expect(Boolean(english), answer).toBe(lang !== 'en');
   });
 });

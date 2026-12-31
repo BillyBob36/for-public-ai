@@ -1,4 +1,4 @@
-From 1d68e3b84aad6b2e54de7704f6cd111634f20df2 Mon Sep 17 00:00:00 2001
+From b5da6c4794a0df45f6585896a9ba43805a76867b Mon Sep 17 00:00:00 2001
 From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
 Date: Thu, 31 Dec 2026 02:49:06 +0800
 Subject: [PATCH] feat(litellm): say which host and country answered
@@ -41,7 +41,7 @@ index 5ba172c..d092a7a 100644
  
  jobs:
 diff --git a/argo/environments/staging/platform-values.yaml b/argo/environments/staging/platform-values.yaml
-index 3ee8276..203a036 100644
+index 9247294..76306fa 100644
 --- a/argo/environments/staging/platform-values.yaml
 +++ b/argo/environments/staging/platform-values.yaml
 @@ -35,6 +35,8 @@ litellm:
@@ -236,7 +236,7 @@ index 0000000..96491b7
 +  custom_answer_provenance.py: |
 +{{ .Files.Get "custom_answer_provenance.py" | indent 4 }}
 diff --git a/charts/platform/charts/litellm/templates/deployment.yaml b/charts/platform/charts/litellm/templates/deployment.yaml
-index 9194dca..0a121f8 100644
+index f67bca9..1cb2e8c 100644
 --- a/charts/platform/charts/litellm/templates/deployment.yaml
 +++ b/charts/platform/charts/litellm/templates/deployment.yaml
 @@ -27,6 +27,7 @@ spec:
@@ -247,7 +247,7 @@ index 9194dca..0a121f8 100644
          {{- /* Only advertise unauthenticated pod-discovery annotations when /metrics does not require auth;
                 authenticated scraping is handled by dedicated Prometheus and ClickStack scrape jobs. */}}
          {{- $requireMetricsAuth := true }}
-@@ -273,6 +274,10 @@ spec:
+@@ -286,6 +287,10 @@ spec:
                mountPath: /app/custom_model_mode_guard.py
                subPath: custom_model_mode_guard.py
                readOnly: true
@@ -258,7 +258,7 @@ index 9194dca..0a121f8 100644
            ports:
              - containerPort: {{ .Values.app.port }}
            {{- if and .Values.app.preStop .Values.app.preStop.enabled }}
-@@ -328,4 +333,7 @@ spec:
+@@ -341,4 +346,7 @@ spec:
              name: {{ .Values.app.name }}-custom-error-messages
          - name: custom-model-mode-guard-volume
            configMap:
@@ -589,13 +589,13 @@ index 0000000..ef62912
 +if __name__ == "__main__":
 +    unittest.main()
 diff --git a/charts/platform/charts/litellm/values.yaml b/charts/platform/charts/litellm/values.yaml
-index b9dd608..06d8470 100644
+index 2060eea..061e994 100644
 --- a/charts/platform/charts/litellm/values.yaml
 +++ b/charts/platform/charts/litellm/values.yaml
 @@ -178,6 +178,9 @@ lago:
    eventCode: public_ai_models
    chargeBy: end_user_id
-   apiBase: https://lago-api.publicai.co
+   apiBase: http://platform-api-svc.platform.svc.cluster.local:3000
 +# Adds "provenance" (host and country) to chat answers, see custom_answer_provenance.py
 +answerProvenance:
 +  enabled: false

@@ -3,7 +3,8 @@
   "model": "swiss-ai/apertus-v1.5-70b",
   "lang": "de",
   "question": "Was ist an der Schweizer Demokratie besonders? Zwei Sätze.",
-  "answer": "Die Schweizer Demokratie zeichnet sich durch ihre konsensorientierte Kultur und das Prinzip der direkten Demokratie aus, bei der das Volk an wichtigen […]",
+  "answer": "Die Schweizer Demokratie zeichnet sich durch ihre konsensorientierte Kultur und das Prinzip der direkten Demokratie aus",
+  "english": "Swiss democracy stands out for its consensus-oriented culture and the principle of direct democracy",
   "cut": true,
   "label": {
    "model": "Apertus 1.5 70B",
@@ -19,7 +20,8 @@
   "model": "aisingapore/Qwen-SEA-LION-v5-27B",
   "lang": "id",
   "question": "Apa itu kopitiam? Dua kalimat.",
-  "answer": "Kopitiam adalah kedai kopi tradisional yang umum di Malaysia dan Singapura, biasanya menyajikan kopi, teh, roti, dan makanan ringan. […]",
+  "answer": "Kopitiam adalah kedai kopi tradisional yang umum di Malaysia dan Singapura, biasanya menyajikan kopi, teh, roti, dan makanan ringan.",
+  "english": "A kopitiam is a traditional coffee shop, common in Malaysia and Singapore, that usually serves coffee, tea, bread and snacks.",
   "cut": true,
   "label": {
    "model": "SEA-LION v5 27B",
@@ -35,7 +37,8 @@
   "model": "speakleash/Bielik-11B-v3.2-Instruct",
   "lang": "pl",
   "question": "Czym jest bar mleczny? Dwa zdania.",
-  "answer": "Bar mleczny to lokal gastronomiczny oferujący tanie, proste posiłki, głównie z mleka i jego przetworów, ale także ziemniaków, makaronów czy dań jarskich. […]",
+  "answer": "Bar mleczny to lokal gastronomiczny oferujący tanie, proste posiłki, głównie z mleka i jego przetworów, ale także ziemniaków, makaronów czy dań jarskich.",
+  "english": "A milk bar is an eatery that offers cheap, simple meals, mostly made from milk and dairy, but also potatoes, pasta or vegetarian dishes.",
   "cut": true,
   "label": {
    "model": "Bielik 11B",
@@ -49,9 +52,32 @@
  },
  {
   "model": "BSC-LT/ALIA-40b-instruct",
+  "lang": "en",
+  "question": "Reply with just the number: 17 plus 25.",
+  "answer": "42",
+  "cut": false,
+  "label": {
+   "model": "ALIA 40B",
+   "provider": "Nextbit 256",
+   "country": "",
+   "countryName": "location unknown"
+  },
+  "firstToken": 1.26,
+  "seconds": 1.61,
+  "date": "2026-12-30",
+  "before": {
+   "opening": "The user wants me to calculate 17 plus 25 and provide just the number.",
+   "firstUsefulWord": 2.5,
+   "seconds": 2.75,
+   "tokens": 36
+  }
+ },
+ {
+  "model": "BSC-LT/ALIA-40b-instruct",
   "lang": "es",
   "question": "¿Qué se celebra el 23 de abril en Cataluña? Dos frases.",
   "answer": "El 23 de abril se celebra Sant Jordi, el patrón de Cataluña. Es tradición regalar rosas y libros.",
+  "english": "23 April is Sant Jordi, the patron saint of Catalonia. The tradition is to give roses and books.",
   "cut": false,
   "label": {
    "model": "ALIA 40B",
@@ -63,32 +89,10 @@
   "seconds": 1.99,
   "date": "2026-12-30",
   "before": {
-   "opening": "1.  **Analyze the Request:**\n    *   **Question:** What is celebrated on April 23rd in Catalonia?\n    *   **Constraint:** Exactly two sentences.\n    *   **Language:** Spanish (implied by \"Cataluña\", b […]",
+   "opening": "1.  **Analyze the Request:**\n    *   **Question:** What is celebrated on April 23rd in Catalonia?\n    *   **Constraint:** Exactly two sentences.",
    "firstUsefulWord": 12.6,
    "seconds": 13.75,
    "tokens": 352
-  }
- },
- {
-  "model": "BSC-LT/ALIA-40b-instruct",
-  "lang": "es",
-  "question": "Traduce al catalán: «Mañana iremos a la playa con los niños».",
-  "answer": "«Demà anirem a la platja amb els nens».",
-  "cut": false,
-  "label": {
-   "model": "ALIA 40B",
-   "provider": "Nextbit 256",
-   "country": "",
-   "countryName": "location unknown"
-  },
-  "firstToken": 0.98,
-  "seconds": 1.57,
-  "date": "2026-12-30",
-  "before": {
-   "opening": "1.  **Analyze the source sentence:**\n    *   Source: \"Mañana iremos a la playa con los niños\"\n    *   Language: Spanish\n    *   Meaning: \"Tomorrow we will go to the beach with the children\"\n\n2.  **Bre […]",
-   "firstUsefulWord": 16.15,
-   "seconds": 16.7,
-   "tokens": 450
   }
  }
 ]

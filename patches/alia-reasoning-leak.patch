@@ -1,4 +1,4 @@
-From b1d54d66aec3efb11a65c8fc066c82bd68ae610a Mon Sep 17 00:00:00 2001
+From 5125296b20b6f3a03b3b670cda1af2e803cf0947 Mon Sep 17 00:00:00 2001
 From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
 Date: Thu, 31 Dec 2026 01:58:15 +0800
 Subject: [PATCH] fix(litellm): stop ALIA's reasoning from showing up in

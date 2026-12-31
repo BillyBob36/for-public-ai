@@ -1,24 +1,32 @@
 <script lang="ts">
-  import Agents from './components/Agents.svelte';
-  import Fixes from './components/Fixes.svelte';
+  import { onMount } from 'svelte';
+  import Everything from './components/Everything.svelte';
   import Footer from './components/Footer.svelte';
   import Hero from './components/Hero.svelte';
   import Kiosk from './components/Kiosk.svelte';
-  import Plan from './components/Plan.svelte';
-  import Race from './components/Race.svelte';
-  import Replay from './components/Replay.svelte';
+  import Three from './components/Three.svelte';
+  import Why from './components/Why.svelte';
   import { content } from './content';
+  import { follow } from './lib/everything.svelte';
   import { kiosk } from './lib/voice.svelte';
+
+  onMount(() => void follow(location.hash));
+
+  /** Pressing the link of the place the address already names does not change the address. */
+  function again(event: MouseEvent): void {
+    const link = event.target instanceof Element ? event.target.closest('a') : null;
+    if (link?.hash && link.hash === location.hash && link.pathname === location.pathname) void follow(link.hash);
+  }
 </script>
+
+<svelte:window onhashchange={() => void follow(location.hash)} onclick={again} />
 
 <a class="skip button" href="#chat">{content.skip}</a>
 <Hero />
 <main>
-  <Race />
-  <Fixes />
-  {#if content.replay}<Replay replay={content.replay} />{/if}
-  <Plan />
-  <Agents />
+  <Three />
+  <Why />
+  <Everything />
   {#if kiosk}<Kiosk {kiosk} />{/if}
 </main>
 <Footer />

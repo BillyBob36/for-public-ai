@@ -1,4 +1,4 @@
-From ed57dd2b001e4a7715fd695e46679727e622edbf Mon Sep 17 00:00:00 2001
+From 0856246f6165d724e1872a5b15f908adacdcbb97 Mon Sep 17 00:00:00 2001
 From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
 Date: Thu, 31 Dec 2026 02:49:34 +0800
 Subject: [PATCH 1/2] feat(admin-mcp): list, probe, disable and restore
@@ -1047,7 +1047,7 @@ index 88f08a8..ce40bfe 100644
  name = "referencing"
  version = "0.37.0"
 
-From 9f23084657304d8794ff0658cbdbd16de1810821 Mon Sep 17 00:00:00 2001
+From 4a8020948bae9c4ab8e52e3f42c9b83f859b71d4 Mon Sep 17 00:00:00 2001
 From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
 Date: Thu, 31 Dec 2026 03:33:03 +0800
 Subject: [PATCH 2/2] feat(admin-mcp): play provider outages with a model and

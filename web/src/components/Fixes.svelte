@@ -11,15 +11,15 @@
   const rows: readonly Fix[] = words.rows;
 </script>
 
-<section id="fixes" aria-labelledby="fixes-title">
+<section id="repairs" aria-labelledby="repairs-title">
   <div class="head">
-    <h2 id="fixes-title">{words.title}</h2>
+    <h2 id="repairs-title">{words.title}</h2>
     <p>{words.intro} <a href={words.all.href}>{words.all.label}</a></p>
   </div>
 
   <ul>
-    {#each rows as { problem, change, patch, also, exhibit } (patch)}
-      <li>
+    {#each rows as { id, problem, change, patch, also, exhibit } (patch)}
+      <li id="fix-{id}">
         <div class="fix">
           <h3>{problem}</h3>
           <p>{change}</p>

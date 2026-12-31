@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { content } from '../content';
+  import { content, type Link } from '../content';
   import { kiosk } from '../lib/voice.svelte';
   import Arrow from './Arrow.svelte';
 
-  const destinations = content.hero.destinations.filter(({ href }) => content.replay || href !== '#switch');
+  const destinations: Link[] = [...content.hero.destinations];
   if (kiosk) destinations.push({ label: kiosk.title, href: '#kiosk' });
 </script>
 

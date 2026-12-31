@@ -2,6 +2,7 @@
   import { content } from '../content';
   import type { Turn } from '../lib/chat';
   import { toBlocks, type Span } from '../lib/markup';
+  import { server } from '../lib/server.svelte';
   import type { Model } from '../lib/types';
   import LabelSign from './LabelSign.svelte';
 
@@ -21,6 +22,12 @@
   const words = content.chat;
   const running = $derived(turn.status === 'waiting' || turn.status === 'answering');
   const blocks = $derived(toBlocks(turn.answer));
+  /** The question in English, when it is asked in another language. */
+  const asked = $derived(words.suggestions.find(({ text }) => text === turn.question)?.meaning ?? '');
+  /** The recording behind this answer, for its translation and for what it leaves out. */
+  const recording = $derived(
+    turn.recorded ? server.config?.recorded.find(({ question, model }) => question === turn.question && model === turn.modelId) : undefined,
+  );
 </script>
 
 {#snippet line(spans: Span[])}
@@ -28,6 +35,7 @@
 {/snippet}
 
 <p class="question" lang={turn.lang}><span class="sr-only" lang="en">{words.youAsked}: </span>{turn.question}</p>
+{#if asked}<p class="note asked">{asked}</p>{/if}
 
 {#if turn.status === 'refused'}
   <div class="rule">
@@ -62,8 +70,13 @@
     <div class="sign">
       <LabelSign model={turn.modelName} label={turn.label} seconds={running ? clock : turn.seconds} {running} />
       {#if turn.recorded && turn.label}<p class="mark road-sign small">{words.recorded.mark}</p>{/if}
-      {#if turn.label && !turn.label.country}<p class="unknown">{content.sign.unknown}</p>{/if}
+      {#if turn.label && !turn.label.country}<p class="note">{content.sign.unknown}</p>{/if}
     </div>
+  {/if}
+
+  {#if recording && turn.status === 'done'}
+    {#if recording.english}<p class="note">{words.recorded.english} {recording.english}</p>{/if}
+    {#if recording.cut}<p class="note">{words.recorded.cut}</p>{/if}
   {/if}
 
   {#if turn.status === 'stopped'}
@@ -128,12 +141,16 @@
     line-height: 1.2;
   }
 
-  .unknown {
+  .note {
     max-width: 44em;
     margin-top: 12px;
     color: var(--muted);
     font-size: var(--t-small);
     line-height: 1.4;
+  }
+
+  .asked {
+    margin-top: 4px;
   }
 
   .aside {

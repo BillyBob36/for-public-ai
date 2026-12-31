@@ -65,6 +65,7 @@
     <p class={{ rest: clock < after.first }} lang={exhibit.lang}>{after.answer}</p>
   </div>
 
+  <p class="note">{exhibit.note}</p>
   <button class="button quiet" type="button" onclick={play} disabled={!over}>{exhibit.again}</button>
 </div>
 
@@ -94,7 +95,7 @@
     margin-right: 0.35em;
   }
 
-  /* The whole width is 12.6 seconds, for both. */
+  /* The whole width is the longer wait, for both. */
   .track {
     height: 14px;
     border-radius: 3px;
@@ -119,6 +120,12 @@
 
   .rest {
     opacity: 0;
+  }
+
+  .note {
+    color: var(--muted);
+    font-size: var(--t-small);
+    line-height: 1.4;
   }
 
   .button {

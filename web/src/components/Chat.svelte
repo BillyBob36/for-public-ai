@@ -16,6 +16,7 @@
   interface Offer {
     text: string;
     lang: string;
+    language: string;
     meaning: string;
   }
 
@@ -49,11 +50,10 @@
     if (!live) {
       return recorded
         .filter((item) => item.model === model.id)
-        .map(({ question, lang }) => ({
-          text: question,
-          lang,
-          meaning: words.suggestions.find(({ text }) => text === question)?.meaning ?? '',
-        }));
+        .map(({ question, lang }) => {
+          const known = words.suggestions.find(({ text }) => text === question);
+          return { text: question, lang, language: known?.language ?? '', meaning: known?.meaning ?? '' };
+        });
     }
     const first = words.suggestions.find(({ match }) => model.id.toLowerCase().includes(match));
     return first && !active && !turns.some(({ question }) => question === first.text) ? [first] : [];
@@ -226,8 +226,12 @@
       {#each offers as offer (offer.text)}
         <button class="suggestion" type="button" onclick={() => press(offer)}>
           <span class="words">
-            <span lang={offer.lang}>{offer.text}</span>
-            {#if offer.meaning}<span class="meaning">{offer.meaning}</span>{/if}
+            {#if offer.meaning}
+              <span>{offer.meaning}</span>
+              <span class="meaning">{words.askedIn(offer.language)} <span lang={offer.lang}>{offer.text}</span></span>
+            {:else}
+              <span lang={offer.lang}>{offer.text}</span>
+            {/if}
           </span>
           <span class="button">{verb(offer)}</span>
         </button>

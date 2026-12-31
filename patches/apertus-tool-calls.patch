@@ -1,4 +1,4 @@
-From efbfa9cf039bad30de8e3dd393031365fc498d56 Mon Sep 17 00:00:00 2001
+From 49720da7a779dffb4b96a31b0019ddce5030678a Mon Sep 17 00:00:00 2001
 From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
 Date: Thu, 31 Dec 2026 02:30:51 +0800
 Subject: [PATCH] fix(litellm): turn Apertus tool-call text into tool_calls
@@ -225,7 +225,7 @@ index 0000000..2141186
 +  custom_apertus_tool_calls.py: |
 +{{ .Files.Get "custom_apertus_tool_calls.py" | indent 4 }}
 diff --git a/charts/platform/charts/litellm/templates/deployment.yaml b/charts/platform/charts/litellm/templates/deployment.yaml
-index 9194dca..05d310a 100644
+index f67bca9..f910d66 100644
 --- a/charts/platform/charts/litellm/templates/deployment.yaml
 +++ b/charts/platform/charts/litellm/templates/deployment.yaml
 @@ -27,6 +27,7 @@ spec:
@@ -236,7 +236,7 @@ index 9194dca..05d310a 100644
          {{- /* Only advertise unauthenticated pod-discovery annotations when /metrics does not require auth;
                 authenticated scraping is handled by dedicated Prometheus and ClickStack scrape jobs. */}}
          {{- $requireMetricsAuth := true }}
-@@ -273,6 +274,10 @@ spec:
+@@ -286,6 +287,10 @@ spec:
                mountPath: /app/custom_model_mode_guard.py
                subPath: custom_model_mode_guard.py
                readOnly: true
@@ -247,7 +247,7 @@ index 9194dca..05d310a 100644
            ports:
              - containerPort: {{ .Values.app.port }}
            {{- if and .Values.app.preStop .Values.app.preStop.enabled }}
-@@ -326,6 +331,9 @@ spec:
+@@ -339,6 +344,9 @@ spec:
          - name: custom-error-messages-volume
            configMap:
              name: {{ .Values.app.name }}-custom-error-messages
@@ -582,11 +582,11 @@ index 0000000..294485a
 +if __name__ == "__main__":
 +    unittest.main()
 diff --git a/charts/platform/charts/litellm/values.yaml b/charts/platform/charts/litellm/values.yaml
-index 99afea0..b527b17 100644
+index 2060eea..f50fb72 100644
 --- a/charts/platform/charts/litellm/values.yaml
 +++ b/charts/platform/charts/litellm/values.yaml
-@@ -179,6 +179,9 @@ lago:
-   apiBase: https://lago-api.publicai.co
+@@ -180,6 +180,9 @@ lago:
+   apiBase: http://platform-api-svc.platform.svc.cluster.local:3000
  prometheus:
    enabled: false
 +# Turn Apertus tool-call text into `tool_calls` when a provider returns it unparsed.

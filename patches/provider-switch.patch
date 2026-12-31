@@ -1,4 +1,4 @@
-From ed57dd2b001e4a7715fd695e46679727e622edbf Mon Sep 17 00:00:00 2001
+From 0856246f6165d724e1872a5b15f908adacdcbb97 Mon Sep 17 00:00:00 2001
 From: BillyBob36 <105729899+BillyBob36@users.noreply.github.com>
 Date: Thu, 31 Dec 2026 02:49:34 +0800
 Subject: [PATCH] feat(admin-mcp): list, probe, disable and restore inference

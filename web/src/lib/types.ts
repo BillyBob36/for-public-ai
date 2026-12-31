@@ -24,7 +24,9 @@ export interface RecordedAnswer {
   lang: string;
   question: string;
   answer: string;
-  /** The original goes on. The text already ends with its own mark. */
+  /** What it says in English, when it is in another language. Translated for this page. */
+  english?: string;
+  /** Only the beginning was kept. The text stops at the end of a clause. */
   cut: boolean;
   label: Label;
   firstToken: number;

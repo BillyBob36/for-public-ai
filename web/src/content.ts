@@ -7,7 +7,10 @@ export interface Suggestion {
   /** Found in the model id, in lower case. */
   match: string;
   lang: string;
+  /** The name of that language, in English. */
+  language: string;
   text: string;
+  /** The question in English, when it is asked in another language. */
   meaning: string;
 }
 
@@ -45,12 +48,15 @@ export type Exhibit =
       before: { title: string; draft: string; draftLang: string; first: number; says: string };
       after: { title: string; answer: string; first: number; says: string };
       again: string;
+      note: string;
     }
   | { kind: 'code'; before: { title: string; code: string }; after: { title: string; code: string }; figure: string; text: string }
   | { kind: 'shots'; shots: readonly [before: PageShot, after: PageShot]; choose: string; open: string; close: string }
   | { kind: 'rule'; title: string; text: string; link: Link };
 
 export interface Fix {
+  /** Its place on the page is #fix-{id}. */
+  id: string;
   problem: string;
   change: string;
   patch: string;
@@ -124,12 +130,10 @@ export const content = {
     title: ['I’d like this job,', 'so I started.'],
     text: 'I’m Johann Kaiser. I read your repos, found a few things that were slow or broken, and fixed them. Try them here, no account.',
     ways: 'On this page',
-    /** The one that leads to the recorded run only shows when there is a run. */
     destinations: [
-      { label: 'Break a provider', href: '#race' },
-      { label: 'What I fixed', href: '#fixes' },
-      { label: 'Who decides', href: '#switch' },
-      { label: 'First three months', href: '#plan' },
+      { label: 'Three things I fixed', href: '#fixes' },
+      { label: 'Why public AI matters to me', href: '#why' },
+      { label: 'See everything', href: '#everything' },
     ],
   },
 
@@ -158,15 +162,18 @@ export const content = {
     noSwiss: 'No Swiss provider',
     left: (n: number): string => `${n} ${n === 1 ? 'question' : 'questions'} left this hour`,
     youAsked: 'You asked',
+    askedIn: (language: string): string => `Asked in ${language}:`,
     stopped: 'You stopped this answer.',
     /** While the chat plays recordings instead of asking the API. */
     recorded: {
       note: (date: string): string =>
-        `Real answers from Public AI’s API, recorded on ${date}, played back at their real speed. ALIA’s with its thinking turned off.`,
+        `Real answers from Public AI’s API, recorded on ${date}, played back at their real speed. ALIA’s thinking was turned off. The English versions are mine.`,
       mark: 'recorded',
       play: 'Play this',
       again: 'Play again',
       playOther: (model: string): string => `Play ${model} instead`,
+      english: 'In English:',
+      cut: 'Only the beginning was recorded. The time is for the whole answer.',
     },
     /**
       Live: the first one that fits the chosen model is offered.
@@ -176,36 +183,42 @@ export const content = {
       {
         match: 'apertus',
         lang: 'de',
+        language: 'German',
         text: 'Was ist an der Schweizer Demokratie besonders? Zwei Sätze.',
-        meaning: 'In German: what is special about Swiss democracy? Two sentences.',
+        meaning: 'What is special about Swiss democracy? Two sentences.',
       },
       {
         match: 'sea-lion',
         lang: 'id',
+        language: 'Indonesian',
         text: 'Apa itu kopitiam? Dua kalimat.',
-        meaning: 'In Indonesian: what is a kopitiam? Two sentences.',
+        meaning: 'What is a kopitiam? Two sentences.',
+      },
+      {
+        match: 'alia',
+        lang: 'en',
+        language: 'English',
+        text: 'Reply with just the number: 17 plus 25.',
+        meaning: '',
       },
       {
         match: 'alia',
         lang: 'es',
+        language: 'Spanish',
         text: '¿Qué se celebra el 23 de abril en Cataluña? Dos frases.',
-        meaning: 'In Spanish: what do people celebrate in Catalonia on 23 April? Two sentences.',
-      },
-      {
-        match: 'alia',
-        lang: 'es',
-        text: 'Traduce al catalán: «Mañana iremos a la playa con los niños».',
-        meaning: 'In Spanish: put “Tomorrow we will go to the beach with the children” into Catalan.',
+        meaning: 'What do people celebrate in Catalonia on 23 April? Two sentences.',
       },
       {
         match: 'bielik',
         lang: 'pl',
+        language: 'Polish',
         text: 'Czym jest bar mleczny? Dwa zdania.',
-        meaning: 'In Polish: what is a milk bar? Two sentences.',
+        meaning: 'What is a milk bar? Two sentences.',
       },
       {
         match: '',
         lang: 'en',
+        language: 'English',
         text: 'Who owns a public library? Answer in two sentences.',
         meaning: '',
       },
@@ -219,7 +232,7 @@ export const content = {
     /** Only used when the server says nothing itself. */
     errors: {
       limit: 'That was the last question for this hour. This page runs on a small personal key.',
-      provider: 'The provider did not answer. It happens, and the test below shows what comes next.',
+      provider: 'The provider did not answer. It happens, and one of the repairs below is about that.',
       network: 'The connection dropped before the end.',
     } satisfies Record<ErrorCode, string>,
     retry: 'Try again',
@@ -297,13 +310,153 @@ export const content = {
     pace: 'With the fix, models with several providers get each one tested every 5 minutes. This demo only lasts a few seconds, so here the test runs after question 5.',
   },
 
-  fixes: {
-    title: 'What I found and fixed',
+  /** The three repairs that are worth a minute. The rest is folded further down. */
+  three: {
+    title: 'Three things I fixed',
     intro: 'Written against your repos. Not on your GitHub yet: I’d rather ask first.',
+    /** Between the two figures, for a screen reader. */
+    to: 'then',
+    demo: 'See the demo',
+    read: 'Read the patch',
+    cards: [
+      {
+        problem: 'The chat can’t tell which company really answered, or from which country.',
+        change: 'Every answer now says it: model, provider, country.',
+        before: '0',
+        after: '100',
+        text: 'right labels out of 100 answers. Real OpenWebUI, simulated providers.',
+        demo: '#fix-label',
+        patch: '/patches/answer-provenance/',
+      },
+      {
+        problem: 'A provider breaks, and every question still tries it first.',
+        change: 'Each provider now gets a small test every few minutes. One that fails is left out until it works again.',
+        before: '1.4 s',
+        after: '0.3 s',
+        text: 'to the first word, when one provider refuses everything. In my lab.',
+        demo: '#race',
+        patch: '/patches/skip-failing-providers/',
+      },
+      {
+        problem: 'Apertus wants to use a tool, and you get raw code instead.',
+        change: 'The gateway turns that text back into a real tool call.',
+        before: '0',
+        after: '100',
+        text: 'streamed tool calls out of 100 that get through, in my copy of your gateway.',
+        demo: '#fix-apertus',
+        patch: '/patches/apertus-tool-calls/',
+      },
+    ],
+  },
+
+  why: {
+    title: 'Why public AI matters to me',
+    text: [
+      'Great technical advances seem inevitable. I have always seen them as wonderful opportunities to make things better, rather than as a regrettable headlong rush to be resisted.',
+      'Of course, major discoveries are, unfortunately, all too often diverted to serve a minority. To me, that is one more reason to put energy into making sure most people are not robbed of this incredible potential.',
+      'Open source seems to me an ideal solution, especially for AI. Contributing to it while paying the bills would be a real stroke of luck, and your job posting looks a lot like that.',
+    ],
+    portrait: {
+      alt: 'My avatar, facing you: short brown hair, a grey shirt over a white T-shirt, a bookshelf and a desk behind.',
+      caption: 'This is my avatar. The link to talk to it is in my email.',
+    },
+    facts: [
+      {
+        name: 'MeshLite',
+        href: 'https://meshlite.io/',
+        text: 'AI avatars in the browser. I co-founded it and built the tech on my own, from A to Z. My co-founder runs the marketing, which isn’t my strong point.',
+      },
+      {
+        name: 'Metagora',
+        text: 'Sales training with virtual customers. I co-founded it too: CTO for two years, then CPO for three.',
+      },
+      {
+        name: 'France and Singapore',
+        text: 'I spend half my time in each. Travelling is always a pleasure, especially to meet passionate colleagues.',
+      },
+    ] satisfies { name: string; href?: string; text: string }[],
+    months: { title: 'My first three months', more: 'See the details' },
+    contact: 'Write to me',
+  },
+
+  everything: {
+    title: 'See everything',
+    text: 'The full test, all six repairs with their proof, an agent run step by step, the three-month plan, and your job posting answered point by point.',
+    open: 'Show it',
+    close: 'Hide it',
+  },
+
+  posting: {
+    title: 'Your job posting, point by point',
+    parts: [
+      {
+        title: 'You will',
+        rows: [
+          ['Ship across the stack', 'The chat, the routing, an MCP server, the status page.'],
+          [
+            'Run agentic workflows in production',
+            'These repairs took one night: six coding agents in parallel, one branch per patch, another agent to check their work. Nothing goes out without my yes.',
+          ],
+          ['Build agents into the product', 'With the provider switch, an agent prepares the pull request and one of you merges.'],
+          [
+            'Track and integrate the open-source AI stack',
+            'Your 30 second pause for a broken provider really lasts 5: the setting sits in the wrong LiteLLM block. Fixed too.',
+          ],
+          [
+            'Contribute upstream',
+            'By default, LiteLLM never pauses a provider that answers 403. That patch is ready too, with its tests.',
+          ],
+          [
+            'Prototype research ideas',
+            'The label is your “endpoint provenance”. “Swiss only” is your “jurisdiction-aware handling”: it says no rather than send a question abroad.',
+          ],
+          [
+            'Be a product thinker, not just a coder',
+            'I’d push back on one thing: for Apertus, the “Powered by” line picks one of four sponsors at random. The label says who really answered.',
+          ],
+        ],
+      },
+      {
+        title: 'What you’re looking for',
+        rows: [
+          [
+            'Real full-stack experience',
+            'This page is Svelte and Python. I also co-founded MeshLite (AI avatars in the browser) and built its tech on my own: React, TypeScript, Node.js, Linux and GPU servers.',
+          ],
+          [
+            'Daily, serious use of agentic engineering workflows',
+            '286 merged pull requests on my own product since October. Staging first, then a human yes.',
+          ],
+          [
+            'The open-source AI stack',
+            'OpenWebUI, LiteLLM and MCP above. DeepSeek, Mistral and MiniMax every day, on my own virtual machines.',
+          ],
+          [
+            'Open-source contribution history',
+            'Our LiveKit plugin, Apache 2.0, on PyPI (github.com/meshlite-avatar/livekit-plugins-meshlite). No pull request of mine merged in someone else’s open-source project yet: I’d like the first one to be in yours.',
+          ],
+          ['Product instincts', 'The ALIA fix makes it worse at sums: two wrong out of five. The patch says so, you decide.'],
+          [
+            'Autonomy and travel',
+            'Nobody asked me for these repairs. This would be my full-time job. I spend half my time in France and half in Singapore, and travelling is always a pleasure, especially to meet passionate colleagues.',
+          ],
+          [
+            'Nice to have',
+            'A small bench to check that an agent switches a provider off only when it should: 12 made-up cases, no real model scored yet. MCP installed for several clients. A video meeting app with live votes, meant for running a town by direct democracy.',
+          ],
+        ],
+      },
+    ] satisfies { title: string; rows: Row[] }[],
+  },
+
+  fixes: {
+    title: 'All six repairs',
+    intro: 'Each one with its proof and its patch.',
     all: { label: 'All patches', href: '/patches/' },
     read: 'Read the patch',
     rows: [
       {
+        id: 'label',
         problem: 'The chat can’t tell which company really answered, or from which country.',
         change: 'One line on every answer now says it: model, provider, country.',
         patch: '/patches/answer-provenance/',
@@ -326,6 +479,7 @@ export const content = {
         },
       },
       {
+        id: 'broken-provider',
         problem: 'A provider answers 403, and every question still tries it first.',
         change: 'When a model has several providers, each one gets a small test every few minutes. One that fails is left out until it works again.',
         patch: '/patches/skip-failing-providers/',
@@ -337,6 +491,7 @@ export const content = {
         },
       },
       {
+        id: 'apertus',
         problem: 'Apertus wants to use a tool, and you get raw code instead.',
         change: 'The gateway turns that text back into a real tool call.',
         patch: '/patches/apertus-tool-calls/',
@@ -349,32 +504,34 @@ export const content = {
         },
       },
       {
-        problem: 'ALIA thinks out loud, often in English, before every answer.',
+        id: 'alia',
+        problem: 'ALIA shows you its thinking before every answer.',
         change: 'Four lines of config turn that off. The catch: it gets worse at sums, two wrong out of five.',
         patch: '/patches/alia-reasoning-leak/',
         exhibit: {
           kind: 'waits',
           // The same question, twice, on 30 December 2026.
-          question: '¿Qué se celebra el 23 de abril en Cataluña? Dos frases.',
-          lang: 'es',
+          question: 'Reply with just the number: 17 plus 25.',
+          lang: 'en',
           before: {
             title: 'Before',
-            draft:
-              'Analyze the Request: Question: What is celebrated on April 23rd in Catalonia? Constraint: Exactly two sentences. Language: Spanish (implied by "Cataluña", b […]',
+            draft: 'The user wants me to calculate 17 plus 25 and provide just the number. 17 + 25 = 42. </think>42',
             draftLang: 'en',
-            first: 12.6,
-            says: 'first useful word after 12.6 s',
+            first: 2.5,
+            says: 'the answer after 2.5 s',
           },
           after: {
             title: 'After',
-            answer: 'El 23 de abril se celebra Sant Jordi, el patrón de Cataluña. Es tradición regalar rosas y libros.',
-            first: 0.95,
-            says: 'first useful word after 0.95 s',
+            answer: '42',
+            first: 1.26,
+            says: 'the answer after 1.3 s',
           },
           again: 'Play again',
+          note: 'Over 12 questions, the first useful word came after 10.2 s before, and 1.0 s after (medians).',
         },
       },
       {
+        id: 'status',
         problem: 'Your status page can show old data and still look green.',
         change: 'It now says how old the data is. After 15 minutes it stops showing green.',
         patch: '/patches/status-stale-data/',
@@ -403,6 +560,7 @@ export const content = {
         },
       },
       {
+        id: 'switch-off',
         problem: 'Someone has to edit a file by hand to take a broken provider out.',
         change: 'An agent tests it and prepares the edit. A person says yes.',
         patch: '/patches/provider-switch/',
